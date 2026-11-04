@@ -1,9 +1,83 @@
 # Changelog
 
+## 1.5.0 (Unreleased)
+
+### Crashes fixed
+* fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
+* fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
+* fix segfault when `:indent` isn't a String. It now raises `TypeError`
+* fix segfault when encoding an array that an element's `to_s` or `to_json` grows (#235, @jmestwa-coder)
+* add missing GC guards in the encoder, including in `#to_json` from the JSON gem compatibility API (#199, analysis by @markdascher)
+* fix one-byte read past the end of a string when escaping with `:entities` (#234, @jmestwa-coder)
+* fix read past the end of short strings when checking floats and bignums for `NaN` and `Infinity`
+
+### Bugs fixed
+* fix `:entities` corrupting valid UTF-8: characters starting with the byte 0xE2 other than U+2028 and U+2029, such as `€` and curly quotes, produced output the parser rejects
+* fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` (#63)
+* fix `Yajl.load(ARGF)`, and other IOs that return an empty string at EOF, hanging forever (#224)
+* fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
+* add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
+
+### Behaviour changes
+* parsing more than one number with no block or `on_parse_complete` now raises the same error as any other value. `Yajl::Parser.parse("1 2 ")` used to silently return `1`
+* deprecation warnings now go to stderr rather than stdout
+* `yajl/json_gem` now prints a deprecation warning
+
+### Compatibility and packaging
+* use the TypedData API rather than the deprecated untyped `Data` API, ahead of its removal from Ruby (#232, @nobu)
+* build with compilers that don't accept GCC's flags, such as MSVC (#236, @hsbt)
+* the gem no longer includes specs, benchmarks or examples, taking it from 558 KB to 54 KB (#103, #160)
+* building the gem no longer needs git, and the gemspec can be loaded from any directory (#223)
+* remove code for Rubies older than the required 2.6, and for Rubinius
+* test every supported Ruby in CI, on GitHub Actions
+* replace the README's outdated speed claims: the json gem is now faster for whole documents (#112)
+
+## 1.4.3 (May 25th, 2022)
+* prevent an integer overflow causing an infinite loop when resizing buffers
+* undefine the allocator for `Yajl::Parser` and `Yajl::Encoder`
+
+## 1.4.2 (April 4th, 2022)
+* check for allocation failures throughout the bundled YAJL
+* catch buffer errors and raise them in Ruby
+* fix compiler warnings
+
+## 1.4.1 (July 27th, 2018)
+* add the `:entities` option to `Yajl::Encoder`
+
+## 1.4.0 (April 27th, 2018)
+* add `Yajl::Projector`, for extracting part of a document
+* use Ruby's allocators internally
+* fix memory leaks and segfaults in the projection parser
+* freeze string keys
+* fix clang warnings
+
+## 1.3.1 (November 6th, 2017)
+* fix a buffer overrun when handling surrogate pairs (#176)
+* suppress several Ruby warnings
+
+## 1.3.0 (November 1st, 2016)
+* support Integer unification on Ruby 2.4
+
+## 1.2.3 (November 28th, 2017)
+* fix a buffer overrun when handling surrogate pairs (#176). Backport from 1.3.1
+
+## 1.2.2 (April 5th, 2017)
+* support Integer unification on Ruby 2.4. Backport from 1.3.0
+
+## 1.2.1 (June 5th, 2014)
+* fix memory issues when parsing large numbers
+* build UTF-8 symbols directly
+* add the license to the gemspec
+
+## 1.2.0 (December 17th, 2013)
+* fix a segfault when encoding deeply nested arrays or hashes, and raise `YAJL_MAX_DEPTH` from 128 to 256
+* fix `Yajl::Encoder.encode` being unable to write to some IO objects
+* add `:symbolize_names` as an alias for `:symbolize_keys`
+* use Ruby's `xmalloc` and `xfree`
+
 ## 1.1.0 (November 9th, 2011)
 * fix compilation due to a "bug" in gcc-llvm on 10.7.2
 * fix gemspec so ruby 1.8.6 or later is required
-*
 
 ## 1.0.0 (September 13th, 2011)
 * add deprecation notice for Yajl's Bzip2 support
