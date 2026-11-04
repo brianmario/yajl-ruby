@@ -260,7 +260,16 @@ describe "Yajl JSON encoder" do
     expect(Yajl::Encoder.encode(hash)).to eql("{\"浅草\":\"<- those are unicode\"}")
   end
 
-  if RUBY_VERSION =~ /^1.9/
+  context "with Encoding.default_internal" do
+    around do |example|
+      original = Encoding.default_internal
+      begin
+        silence_warnings { example.run }
+      ensure
+        silence_warnings { Encoding.default_internal = original }
+      end
+    end
+
     it "should return a string encoded in utf-8 if Encoding.default_internal is nil" do
       Encoding.default_internal = nil
       hash = {"浅草" => "<- those are unicode"}
@@ -337,5 +346,52 @@ describe "Yajl JSON encoder" do
     expect {
       Yajl::Encoder.encode(root)
     }.to raise_error(Yajl::EncodeError)
+  end
+
+  it "should survive an element growing the array being encoded" do
+    array = Array.new(10) { "s" * 50 }
+    grower = Object.new
+    grower.define_singleton_method(:to_s) do
+      array.concat(Array.new(100_000) { "y" }) if array.size < 1000
+      GC.start
+      "x"
+    end
+    array[0] = grower
+
+    parsed = Yajl::Parser.parse(Yajl::Encoder.encode(array))
+    expect(parsed.size).to eq(100_010)
+    expect(parsed.first).to eq("x")
+    expect(parsed.last).to eq("y")
+  end
+
+  it "should escape a line separator at the very end of a string with :entities" do
+    expect(Yajl::Encoder.encode("a ", :entities => true)).to eql("\"a\\u2028\"")
+    expect(Yajl::Encoder.encode("a ", :entities => true)).to eql("\"a\\u2029\"")
+  end
+
+  it "should not corrupt other characters that start with the same byte as a line separator" do
+    ["€", "price: 5€", "“quoted”", "→", "‧", "‪"].each do |string|
+      encoded = Yajl::Encoder.encode(string, :entities => true)
+      expect(encoded).to eql("\"#{string}\"")
+      expect(Yajl::Parser.parse(encoded)).to eql(string)
+    end
+  end
+
+  it "should leave a truncated separator alone with :entities" do
+    truncated = "a\xE2\x80".dup.force_encoding("BINARY")
+    expect(Yajl::Encoder.encode(truncated, :entities => true).bytes).to eq("\"a\xE2\x80\"".bytes)
+  end
+
+  it "should raise rather than crash on an indent that isn't a string" do
+    expect {
+      Yajl::Encoder.new(:pretty => true, :indent => 1)
+    }.to raise_error(TypeError)
+  end
+
+  it "should not read past the end of a short number when checking for Infinity" do
+    expect(Yajl::Encoder.encode(1.5)).to eql("1.5")
+    expect(Yajl::Encoder.encode(2 ** 64)).to eql("18446744073709551616")
+    expect { Yajl::Encoder.encode(0.0 / 0) }.to raise_error(Yajl::EncodeError)
+    expect { Yajl::Encoder.encode(-1.0 / 0) }.to raise_error(Yajl::EncodeError)
   end
 end

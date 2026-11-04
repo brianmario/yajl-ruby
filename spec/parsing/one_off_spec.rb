@@ -1,5 +1,6 @@
 # encoding: UTF-8
 require File.expand_path(File.dirname(__FILE__) + '/../spec_helper.rb')
+require 'timeout'
 
 describe "One-off JSON examples" do
   it "should not blow up with a bad surrogate trailer" do
@@ -73,7 +74,76 @@ describe "One-off JSON examples" do
     expect(Yajl::Parser.parse("{\"id\": 1046289770033519442869495707521600000000}")).to eql({"id" => 1046289770033519442869495707521600000000})
   end
 
-  if RUBY_VERSION =~ /^1.9/
+  describe "streams of numbers" do
+    it "should yield every number" do
+      results = []
+      Yajl::Parser.new.parse("1 2.5 -3 4e2 ") { |value| results << value }
+      expect(results).to eq([1, 2.5, -3, 400.0])
+    end
+
+    it "should keep numbers separate from other values" do
+      results = []
+      Yajl::Parser.new.parse('1 "a" 2 null 3 [4] 5') { |value| results << value }
+      expect(results).to eq([1, "a", 2, nil, 3, [4], 5])
+    end
+
+    it "should yield numbers fed in through <<" do
+      results = []
+      parser = Yajl::Parser.new
+      parser.on_parse_complete = proc { |value| results << value }
+      parser << "1 2 "
+      parser << "3 "
+      expect(results).to eq([1, 2, 3])
+    end
+
+    it "should raise when there's more than one number and no block" do
+      expect {
+        Yajl::Parser.parse("1 2 ")
+      }.to raise_error(Yajl::ParseError, /multiple JSON objects/)
+    end
+
+    it "should still parse a single number" do
+      expect(Yajl::Parser.parse("1")).to eq(1)
+      expect(Yajl::Parser.parse("1.5 ")).to eq(1.5)
+    end
+  end
+
+  [42, 1.5, :symbol, Object.new, []].each do |chunk|
+    it "should raise rather than crash when given #{chunk.class} as a chunk" do
+      parser = Yajl::Parser.new
+      parser.on_parse_complete = proc { }
+      expect { parser << chunk }.to raise_error(Yajl::ParseError, /must be a string/)
+    end
+  end
+
+  it "should stop reading from an IO that returns an empty string at EOF" do
+    # ARGF.read(size, buffer) does this rather than returning nil.
+    io = Class.new do
+      def initialize(data)
+        @data = data
+      end
+
+      def read(_size, buffer)
+        buffer.replace(@data)
+        @data = ""
+        buffer
+      end
+    end.new('{"key": 1234}')
+
+    result = Timeout.timeout(5) { Yajl::Parser.parse(io) }
+    expect(result).to eq({"key" => 1234})
+  end
+
+  context "with Encoding.default_internal" do
+    around do |example|
+      original = Encoding.default_internal
+      begin
+        silence_warnings { example.run }
+      ensure
+        silence_warnings { Encoding.default_internal = original }
+      end
+    end
+
     it "should encode non-ascii symbols in utf-8" do
       parsed = Yajl::Parser.parse('{"曦": 1234}', :symbolize_keys => true)
       expect(parsed.keys.fetch(0).encoding).to eq(Encoding::UTF_8)

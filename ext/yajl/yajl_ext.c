@@ -30,13 +30,15 @@
 #include "assert.h"
 
 #define YAJL_RB_TO_JSON                                   \
- VALUE rb_encoder, cls;                                   \
+ VALUE rb_encoder, cls, json;                             \
  rb_scan_args(argc, argv, "01", &rb_encoder);             \
  cls = rb_obj_class(rb_encoder);                          \
  if (rb_encoder == Qnil || cls != cEncoder) {             \
      rb_encoder = rb_yajl_encoder_new(0, NULL, cEncoder); \
  }                                                        \
- return rb_yajl_encoder_encode(1, &self, rb_encoder);     \
+ json = rb_yajl_encoder_encode(1, &self, rb_encoder);     \
+ RB_GC_GUARD(rb_encoder);                                 \
+ return json;                                             \
 
 static void *rb_internal_malloc(void *ctx, unsigned int sz) {
   return xmalloc(sz);
@@ -201,7 +203,7 @@ static int yajl_encode_part_hash_i(VALUE key, VALUE val, VALUE iter_v) {
     if ((status = (call)) != yajl_gen_status_ok) { break; }
 
 void yajl_encode_part(void * wrapper, VALUE obj, VALUE io) {
-    VALUE str, outBuff;
+    VALUE str = Qnil, outBuff;
     yajl_encoder_wrapper * w = wrapper;
     yajl_gen_status status;
     int idx = 0;
@@ -261,7 +263,7 @@ void yajl_encode_part(void * wrapper, VALUE obj, VALUE io) {
             str = rb_funcall(obj, intern_to_s, 0);
             cptr = RSTRING_PTR(str);
             len = (unsigned int)RSTRING_LEN(str);
-            if (memcmp(cptr, "NaN", 3) == 0 || memcmp(cptr, "Infinity", 8) == 0 || memcmp(cptr, "-Infinity", 9) == 0) {
+            if (strncmp(cptr, "NaN", 3) == 0 || strncmp(cptr, "Infinity", 8) == 0 || strncmp(cptr, "-Infinity", 9) == 0) {
                 rb_raise(cEncodeError, "'%s' is an invalid number", cptr);
             }
             CHECK_STATUS(yajl_gen_number(w->encoder, cptr, len));
@@ -293,6 +295,11 @@ void yajl_encode_part(void * wrapper, VALUE obj, VALUE io) {
             }
             break;
     }
+
+    /* yajl_gen_* allocates through xmalloc, which can run the GC while it's
+     * still reading from cptr. */
+    RB_GC_GUARD(str);
+    RB_GC_GUARD(obj);
 
     if (status != yajl_gen_status_ok) {
         yajl_raise_encode_error_for_status(status, obj);
@@ -369,6 +376,7 @@ static int yajl_found_number(void * ctx, const char * numberVal, unsigned int nu
         yajl_set_static_value(ctx, rb_cstr2inum(buf, 10));
     }
     free(buf);
+    yajl_check_and_fire_callback(ctx);
     return 1;
 }
 
@@ -578,6 +586,10 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
         while (rb_funcall(input, intern_io_read, 2, rbufsize, parsed) != Qnil) {
             cptr = RSTRING_PTR(parsed);
             len = (unsigned int)RSTRING_LEN(parsed);
+            /* Some IO-likes, such as ARGF, return "" at EOF rather than nil. */
+            if (len == 0) {
+                break;
+            }
             yajl_parse_chunk((const unsigned char*)cptr, len, wrapper->parser);
         }
     } else {
@@ -613,6 +625,9 @@ static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk) {
     GetParser(self, wrapper);
     if (NIL_P(chunk)) {
         rb_raise(cParseError, "Can't parse a nil string.");
+    }
+    if (TYPE(chunk) != T_STRING) {
+        rb_raise(cParseError, "chunk must be a string");
     }
 
     if (wrapper->parse_complete_callback != Qnil) {
@@ -1080,10 +1095,10 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
             beautify = 1;
             indent = rb_hash_aref(opts, sym_indent);
             if (indent != Qnil) {
+                Check_Type(indent, T_STRING);
 #ifdef HAVE_RUBY_ENCODING_H
                 indent = rb_str_export_to_enc(indent, utf8Encoding);
 #endif
-                Check_Type(indent, T_STRING);
                 indentString = (unsigned char*)xmalloc(RSTRING_LEN(indent)+1);
                 memcpy(indentString, RSTRING_PTR(indent), RSTRING_LEN(indent));
                 indentString[RSTRING_LEN(indent)] = '\0';

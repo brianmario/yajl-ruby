@@ -107,6 +107,8 @@ yajl_string_encode2(const yajl_print_t print,
                       }
                   }
               }
+              /* Any other 0xe2 is a lead byte for a character we pass through. */
+              break;
             case '<':
             case '>':
             case '&':
