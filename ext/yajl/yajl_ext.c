@@ -242,7 +242,8 @@ void yajl_encode_part(void * wrapper, VALUE obj, VALUE io) {
             CHECK_STATUS(yajl_gen_array_open(w->encoder));
 
             for(idx=0; idx<RARRAY_LEN(obj); idx++) {
-                yajl_encode_part(w, rb_ary_entry(obj, idx), io);
+                /* Reads the array's current buffer each time, as this can run Ruby that grows it. */
+                yajl_encode_part(w, RARRAY_AREF(obj, idx), io);
             }
             CHECK_STATUS(yajl_gen_array_close(w->encoder));
             break;
@@ -364,6 +365,7 @@ static int yajl_found_boolean(void * ctx, int boolean) {
 }
 
 static int yajl_found_number(void * ctx, const char * numberVal, unsigned int numberLen) {
+    yajl_parser_wrapper * wrapper = RTYPEDDATA_DATA((VALUE)ctx);
     char* buf = (char*)malloc(numberLen + 1);
     buf[numberLen] = 0;
     memcpy(buf, numberVal, numberLen);
@@ -376,7 +378,10 @@ static int yajl_found_number(void * ctx, const char * numberVal, unsigned int nu
         yajl_set_static_value(ctx, rb_cstr2inum(buf, 10));
     }
     free(buf);
-    yajl_check_and_fire_callback(ctx);
+    /* A nested number can't complete a document, and numbers are often in large arrays. */
+    if (wrapper->nestedArrayLevel == 0 && wrapper->nestedHashLevel == 0) {
+        yajl_check_and_fire_callback(ctx);
+    }
     return 1;
 }
 
