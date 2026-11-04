@@ -667,6 +667,12 @@ struct yajl_event_s {
 };
 typedef struct yajl_event_s yajl_event_t;
 
+static void yajl_event_stream_check_token(yajl_event_stream_t parser, yajl_tok token) {
+    if (token == yajl_tok_error) {
+        rb_raise(cParseError, "lexical error: %s", yajl_lex_error_to_string(yajl_lex_get_error(parser->lexer)));
+    }
+}
+
 static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) {
     assert(parser->stream);
     assert(parser->buffer);
@@ -701,6 +707,8 @@ static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) 
                 continue;
             }
 
+            yajl_event_stream_check_token(parser, token);
+
             event.token = token;
 
             return event;
@@ -713,6 +721,8 @@ static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) 
         if (token == yajl_tok_eof) {
            continue;
         }
+
+        yajl_event_stream_check_token(parser, token);
 
         event.token = token;
 
@@ -942,7 +952,7 @@ static VALUE rb_yajl_projector_build_simple_value(yajl_event_stream_t parser, ya
             rb_raise(cParseError, "unexpected colon while constructing value");
 
         default:;
-            rb_bug("we should never get here");
+            rb_raise(cParseError, "unexpected %s while constructing value", yajl_tok_name(event.token));
     }
 }
 

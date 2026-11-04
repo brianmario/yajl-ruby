@@ -492,4 +492,28 @@ EOJ
   it "handles objects whose second key has escape sequences" do
     expect(project(nil, json: '{"foo": "bar", "\ud83d\ude00": "grinning face"}')).to eql({"foo" => "bar", "😀" => "grinning face"})
   end
+
+  # These all used to abort the whole Ruby process, through rb_bug.
+  {
+    "invalid UTF-8 in an array"      => %(["bad\xBC"]),
+    "invalid UTF-8 in an object"     => %({"a": "bad\xBC"}),
+    "invalid UTF-8 in a key"         => %({"bad\xBC": 1}),
+    "invalid UTF-8 in a skipped key" => %({"a": 1, "b": "bad\xBC"}),
+    "a bad escape"                   => '["\q"]',
+    "a closing bracket for a value"  => '[}',
+    "a closing brace for a value"    => '{"a": ]',
+    "a closing bracket for a key"    => '{"a": {]',
+  }.each do |description, json|
+    it "raises a parse error for #{description}" do
+      expect {
+        project({"a" => nil}, json: json)
+      }.to raise_error(Yajl::ParseError)
+    end
+
+    it "raises a parse error for #{description} without a schema" do
+      expect {
+        project(nil, json: json)
+      }.to raise_error(Yajl::ParseError)
+    end
+  end
 end
