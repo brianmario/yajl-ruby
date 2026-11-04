@@ -1,3 +1,5 @@
+warn "DEPRECATION WARNING: Yajl's JSON gem compatibility API is deprecated and may be removed in 2.0. Use the json gem instead."
+
 require 'yajl' unless defined?(Yajl::Parser)
 require 'yajl/json_gem/parsing'
 require 'yajl/json_gem/encoding'

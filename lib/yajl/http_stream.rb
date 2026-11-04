@@ -1,4 +1,4 @@
-puts "DEPRECATION WARNING: Yajl::HttpStream is going to be removed in 2.0"
+warn "DEPRECATION WARNING: Yajl::HttpStream is going to be removed in 2.0"
 
 require 'socket'
 require 'yajl'
