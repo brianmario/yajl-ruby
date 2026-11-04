@@ -1,7 +1,6 @@
 require File.expand_path(File.dirname(__FILE__) + '/../spec_helper.rb')
 
 require 'stringio'
-require 'json'
 
 describe "projection" do
   it "should work" do
@@ -78,7 +77,7 @@ describe "projection" do
   def project(schema, over: "", json: nil, stream: nil)
     if stream.nil?
       if json.nil?
-        json = over.to_json
+        json = Yajl::Encoder.encode(over)
       end
 
       stream = StringIO.new(json)
@@ -88,7 +87,7 @@ describe "projection" do
   end
 
   it "filters arrays" do
-    json = {
+    json = Yajl::Encoder.encode({
       "users" => [
         {
           "name" => "keith",
@@ -106,9 +105,7 @@ describe "projection" do
           "department" => "drop bear containment",
         }
       ]
-    }.to_json
-
-    puts json
+    })
 
     schema = {
       # /users is an array of objects, each having many keys we only want name
@@ -423,7 +420,7 @@ EOJ
   it "reads into a second buffer" do
     json = "[" + "1,"*2047 + "1 ]"
     expect(json.size).to eql(4098)
-    expect(JSON.parse(json)).to eql(Array.new(2048, 1))
+    expect(Yajl::Parser.parse(json)).to eql(Array.new(2048, 1))
     expect(project(nil, json: json)).to eql(Array.new(2048, 1))
   end
 
@@ -437,9 +434,9 @@ EOJ
   end
 
   it "supports bigger read buffers" do
-    json = {
+    json = Yajl::Encoder.encode({
       "a"*10_000 => "b"*10_000
-    }.to_json
+    })
     stream = StringIO.new(json)
     expect(Yajl::Projector.new(stream, 8192).project(nil)).to have_key("a"*10_000)
   end
