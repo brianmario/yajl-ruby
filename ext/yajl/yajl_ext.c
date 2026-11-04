@@ -382,13 +382,11 @@ static int yajl_found_number(void * ctx, const char * numberVal, unsigned int nu
 
 static int yajl_found_string(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
     VALUE str = rb_str_new((const char *)stringVal, stringLen);
-#ifdef HAVE_RUBY_ENCODING_H
     rb_encoding *default_internal_enc = rb_default_internal_encoding();
     rb_enc_associate(str, utf8Encoding);
     if (default_internal_enc) {
       str = rb_str_export_to_enc(str, default_internal_enc);
     }
-#endif
     yajl_set_static_value(ctx, str);
     yajl_check_and_fire_callback(ctx);
     return 1;
@@ -397,30 +395,19 @@ static int yajl_found_string(void * ctx, const unsigned char * stringVal, unsign
 static int yajl_found_hash_key(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
     yajl_parser_wrapper * wrapper;
     VALUE keyStr;
-#ifdef HAVE_RUBY_ENCODING_H
     rb_encoding *default_internal_enc;
-#endif
     GetParser((VALUE)ctx, wrapper);
-#ifdef HAVE_RUBY_ENCODING_H
     default_internal_enc = rb_default_internal_encoding();
-#endif
 
     if (wrapper->symbolizeKeys) {
-#ifdef HAVE_RUBY_ENCODING_H
         ID id = rb_intern3((const char *)stringVal, stringLen, utf8Encoding);
         keyStr = ID2SYM(id);
-#else
-        VALUE str = rb_str_new((const char *)stringVal, stringLen);
-        keyStr = rb_str_intern(str);
-#endif
     } else {
         keyStr = rb_str_new((const char *)stringVal, stringLen);
-#ifdef HAVE_RUBY_ENCODING_H
         rb_enc_associate(keyStr, utf8Encoding);
         if (default_internal_enc) {
           keyStr = rb_str_export_to_enc(keyStr, default_internal_enc);
         }
-#endif
     }
     yajl_set_static_value(ctx, keyStr);
     yajl_check_and_fire_callback(ctx);
@@ -558,7 +545,6 @@ static VALUE rb_yajl_parser_init(int argc, VALUE * argv, VALUE self) {
  * block is for this method.
 */
 static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
-    yajl_status stat;
     yajl_parser_wrapper * wrapper;
     VALUE rbufsize, input, blk;
     unsigned int len;
@@ -597,7 +583,7 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
     }
 
     /* parse any remaining buffered data */
-    stat = yajl_parse_complete(wrapper->parser);
+    yajl_parse_complete(wrapper->parser);
 
     if (wrapper->parse_complete_callback != Qnil) {
         yajl_check_and_fire_callback((void *)self);
@@ -1096,9 +1082,7 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
             indent = rb_hash_aref(opts, sym_indent);
             if (indent != Qnil) {
                 Check_Type(indent, T_STRING);
-#ifdef HAVE_RUBY_ENCODING_H
                 indent = rb_str_export_to_enc(indent, utf8Encoding);
-#endif
                 indentString = (unsigned char*)xmalloc(RSTRING_LEN(indent)+1);
                 memcpy(indentString, RSTRING_PTR(indent), RSTRING_LEN(indent));
                 indentString[RSTRING_LEN(indent)] = '\0';
@@ -1125,11 +1109,9 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
     wrapper->on_progress_callback = Qnil;
     if (opts != Qnil && rb_funcall(opts, intern_has_key, 1, sym_terminator) == Qtrue) {
         wrapper->terminator = rb_hash_aref(opts, sym_terminator);
-#ifdef HAVE_RUBY_ENCODING_H
         if (TYPE(wrapper->terminator) == T_STRING) {
             wrapper->terminator = rb_str_export_to_enc(wrapper->terminator, utf8Encoding);
         }
-#endif
     } else {
         wrapper->terminator = 0;
     }
@@ -1197,9 +1179,7 @@ static VALUE rb_yajl_encoder_encode(int argc, VALUE * argv, VALUE self) {
     }
 
     outBuff = rb_str_new((const char *)buffer, len);
-#ifdef HAVE_RUBY_ENCODING_H
     rb_enc_associate(outBuff, utf8Encoding);
-#endif
     yajl_gen_clear(wrapper->encoder);
 
     if (io != Qnil) {
@@ -1384,11 +1364,7 @@ static VALUE rb_yajl_json_ext_nil_to_json(int argc, VALUE * argv, VALUE self) {
 static VALUE rb_yajl_encoder_enable_json_gem_ext(VALUE klass) {
     rb_define_method(rb_cHash, "to_json", rb_yajl_json_ext_hash_to_json, -1);
     rb_define_method(rb_cArray, "to_json", rb_yajl_json_ext_array_to_json, -1);
-#ifdef RUBY_INTEGER_UNIFICATION
     rb_define_method(rb_cInteger, "to_json", rb_yajl_json_ext_fixnum_to_json, -1);
-#else
-    rb_define_method(rb_cFixnum, "to_json", rb_yajl_json_ext_fixnum_to_json, -1);
-#endif
     rb_define_method(rb_cFloat, "to_json", rb_yajl_json_ext_float_to_json, -1);
     rb_define_method(rb_cString, "to_json", rb_yajl_json_ext_string_to_json, -1);
     rb_define_method(rb_cTrueClass, "to_json", rb_yajl_json_ext_true_to_json, -1);
@@ -1448,7 +1424,5 @@ void Init_yajl() {
     sym_symbolize_keys = ID2SYM(rb_intern("symbolize_keys"));
     sym_symbolize_names = ID2SYM(rb_intern("symbolize_names"));
 
-#ifdef HAVE_RUBY_ENCODING_H
     utf8Encoding = rb_utf8_encoding();
-#endif
 }
