@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.5 (Unreleased)
+* security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
+  * fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
+  * fix `Yajl::Projector` hanging or aborting on some inputs with comments or a stray `/`. It now raises `Yajl::ParseError`
+  * fix `Yajl::Projector` overflowing the stack on deeply nested documents. It now raises `Yajl::ParseError` past 256 levels, like the encoder
+
+## 1.4.4 (December 2nd, 2026)
+* use Ruby's typed data APIs, so the extension builds on Ruby 4.1 (#232, @nobu)
+* test on maintained Ruby versions in CI
+
 ## 1.1.0 (November 9th, 2011)
 * fix compilation due to a "bug" in gcc-llvm on 10.7.2
 * fix gemspec so ruby 1.8.6 or later is required
