@@ -3,7 +3,6 @@
 ## 1.5.0 (Unreleased)
 
 ### Crashes fixed
-* fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
 * fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
 * fix segfault when `:indent` isn't a String. It now raises `TypeError`
 * fix segfault when encoding an array that an element's `to_s` or `to_json` grows (#235, @jmestwa-coder)
@@ -24,13 +23,22 @@
 * `yajl/json_gem` now prints a deprecation warning
 
 ### Compatibility and packaging
-* use the TypedData API rather than the deprecated untyped `Data` API, ahead of its removal from Ruby (#232, @nobu)
 * build with compilers that don't accept GCC's flags, such as MSVC (#236, @hsbt)
 * the gem no longer includes specs, benchmarks or examples, taking it from 558 KB to 54 KB (#103, #160)
 * building the gem no longer needs git, and the gemspec can be loaded from any directory (#223)
 * remove code for Rubies older than the required 2.6, and for Rubinius
 * test every supported Ruby in CI, on GitHub Actions
 * replace the README's outdated speed claims: the json gem is now faster for whole documents (#112)
+
+## 1.4.5 (Unreleased)
+* security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
+  * fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
+  * fix `Yajl::Projector` hanging or aborting on some inputs with comments or a stray `/`. It now raises `Yajl::ParseError`
+  * fix `Yajl::Projector` overflowing the stack on deeply nested documents. It now raises `Yajl::ParseError` past 256 levels, like the encoder
+
+## 1.4.4 (December 2nd, 2026)
+* use Ruby's typed data APIs, so the extension builds on Ruby 4.1 (#232, @nobu)
+* test on maintained Ruby versions in CI
 
 ## 1.4.3 (May 25th, 2022)
 * prevent an integer overflow causing an infinite loop when resizing buffers
