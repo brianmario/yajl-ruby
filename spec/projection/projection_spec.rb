@@ -522,4 +522,49 @@ EOJ
       }.to raise_error(Yajl::ParseError)
     end
   end
+
+  # Building a container recurses in C, so deep nesting used to overflow the stack and crash the process.
+  describe "nesting depth" do
+    def nested_arrays(depth)
+      "[" * depth + "]" * depth
+    end
+
+    it "projects arrays nested Yajl::MAX_DEPTH deep" do
+      expect(project(nil, json: nested_arrays(Yajl::MAX_DEPTH)).flatten).to eql([])
+    end
+
+    it "raises a parse error for arrays nested deeper than Yajl::MAX_DEPTH" do
+      expect {
+        project(nil, json: nested_arrays(Yajl::MAX_DEPTH + 1))
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "raises a parse error for nesting deep enough to overflow the stack" do
+      expect {
+        project(nil, json: nested_arrays(100_000))
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "raises a parse error for deep nesting under a selected key" do
+      expect {
+        project({"a" => nil}, json: %({"a": #{nested_arrays(100_000)}}))
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "counts objects as well as arrays" do
+      json = '{"a":' * (Yajl::MAX_DEPTH + 1) + '1' + '}' * (Yajl::MAX_DEPTH + 1)
+      expect {
+        project(nil, json: json)
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "skips deep nesting under a key the schema doesn't select" do
+      expect(project({"a" => nil}, json: %({"b": #{nested_arrays(100_000)}, "a": 1}))).to eql({"a" => 1})
+    end
+
+    it "projects again after hitting the limit" do
+      expect { project(nil, json: nested_arrays(Yajl::MAX_DEPTH + 1)) }.to raise_error(Yajl::ParseError)
+      expect(project(nil, json: '[[1]]')).to eql([[1]])
+    end
+  end
 end

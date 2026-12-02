@@ -661,6 +661,8 @@ struct yajl_event_stream_s {
     unsigned int offset;
 
     yajl_lexer lexer; // event source
+
+    unsigned int depth; // containers being built, to bound the recursion
 };
 
 typedef struct yajl_event_stream_s *yajl_event_stream_t;
@@ -747,13 +749,25 @@ static VALUE rb_yajl_projector_build_string(yajl_event_stream_t parser, yajl_eve
 static VALUE rb_yajl_projector_filter(yajl_event_stream_t parser, VALUE schema, yajl_event_t event) {
     assert(parser->stream);
 
+    VALUE result;
+
     switch(event.token) {
         case yajl_tok_left_brace:
-            return rb_yajl_projector_filter_array_subtree(parser, schema, event);
-            break;
         case yajl_tok_left_bracket:
-            return rb_yajl_projector_filter_object_subtree(parser, schema, event);
-            break;
+            // Building a container recurses, so unbounded nesting would overflow the C stack.
+            // Skipped containers don't recurse, so they need no limit.
+            if (++parser->depth > YAJL_MAX_DEPTH) {
+                rb_raise(cParseError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
+            }
+
+            if (event.token == yajl_tok_left_brace) {
+                result = rb_yajl_projector_filter_array_subtree(parser, schema, event);
+            } else {
+                result = rb_yajl_projector_filter_object_subtree(parser, schema, event);
+            }
+
+            parser->depth--;
+            return result;
         default:
             return rb_yajl_projector_build_simple_value(parser, event);
     }
