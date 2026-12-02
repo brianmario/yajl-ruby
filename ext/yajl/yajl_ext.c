@@ -1003,11 +1003,27 @@ static VALUE rb_yajl_projector_build_string(yajl_event_stream_t parser, yajl_eve
     }
 }
 
-static VALUE rb_protected_yajl_projector_filter(VALUE pointer) {
-    VALUE *args = (VALUE *)pointer;
-    return rb_yajl_projector_filter((struct yajl_event_stream_s *)args[0],
-                                                                  args[1],
-                                                 *(yajl_event_t *)args[2]);
+struct yajl_projector_args {
+    yajl_event_stream_t parser;
+    VALUE schema;
+};
+
+static VALUE rb_yajl_projector_project_body(VALUE pointer) {
+    struct yajl_projector_args *args = (struct yajl_projector_args *)pointer;
+
+    // The first read can raise too, so it goes inside rb_ensure with the rest.
+    yajl_event_t event = yajl_event_stream_next(args->parser, 1);
+
+    if (!(event.token == yajl_tok_left_brace || event.token == yajl_tok_left_bracket)) {
+        rb_raise(cParseError, "expected left bracket or brace, actually read %s", yajl_tok_name(event.token));
+    }
+
+    return rb_yajl_projector_filter(args->parser, args->schema, event);
+}
+
+static VALUE rb_yajl_projector_project_ensure(VALUE pointer) {
+    yajl_lex_free(((yajl_event_stream_t)pointer)->lexer);
+    return Qnil;
 }
 
 /*
@@ -1030,29 +1046,16 @@ static VALUE rb_yajl_projector_project(VALUE self, VALUE schema) {
         .lexer = yajl_lex_alloc(&rb_alloc_funcs, 0, 1),
     };
 
-    yajl_event_t event = yajl_event_stream_next(&parser, 1);
+    struct yajl_projector_args args = {
+        .parser = &parser,
+        .schema = schema,
+    };
+
+    VALUE result = rb_ensure(rb_yajl_projector_project_body, (VALUE)&args,
+                             rb_yajl_projector_project_ensure, (VALUE)&parser);
 
     RB_GC_GUARD(stream);
     RB_GC_GUARD(buffer);
-
-    VALUE result;
-    int state = 0;
-
-    if (event.token == yajl_tok_left_brace || event.token == yajl_tok_left_bracket) {
-        VALUE args[3];
-        args[0] = (VALUE)&parser;
-        args[1] = schema;
-        args[2] = (VALUE)&event;
-        result = rb_protect(rb_protected_yajl_projector_filter,
-                            (VALUE)args,
-                            &state);
-    } else {
-        yajl_lex_free(parser.lexer);
-        rb_raise(cParseError, "expected left bracket or brace, actually read %s", yajl_tok_name(event.token));
-    }
-
-    yajl_lex_free(parser.lexer);
-    if (state) rb_jump_tag(state);
 
     return result;
 }
