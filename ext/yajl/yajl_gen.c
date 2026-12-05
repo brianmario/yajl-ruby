@@ -138,14 +138,24 @@ yajl_gen_free(yajl_gen g)
     YA_FREE(&(g->alloc), g);
 }
 
+/* Appends to the generator's own buffer inline, or calls the print callback it was given. */
+#define PRINT(g, str, len)                                                    \
+    do {                                                                      \
+        if ((g)->print == (yajl_print_t)&yajl_buf_append) {                   \
+            yajl_buf_append_fast((yajl_buf)(g)->ctx, (str), (len));           \
+        } else {                                                              \
+            (g)->print((g)->ctx, (str), (len));                               \
+        }                                                                     \
+    } while (0)
+
 #define INSERT_SEP \
     if (g->state[g->depth] == yajl_gen_map_key ||               \
         g->state[g->depth] == yajl_gen_in_array) {              \
-        g->print(g->ctx, ",", 1);                               \
-        if (g->pretty) g->print(g->ctx, "\n", 1);               \
+        PRINT(g, ",", 1);                               \
+        if (g->pretty) PRINT(g, "\n", 1);               \
     } else if (g->state[g->depth] == yajl_gen_map_val) {        \
-        g->print(g->ctx, ":", 1);                               \
-        if (g->pretty) g->print(g->ctx, " ", 1);                \
+        PRINT(g, ":", 1);                               \
+        if (g->pretty) PRINT(g, " ", 1);                \
    } 
 
 #define INSERT_WHITESPACE                                               \
@@ -153,9 +163,8 @@ yajl_gen_free(yajl_gen g)
         if (g->state[g->depth] != yajl_gen_map_val) {                   \
             unsigned int _i;                                            \
             for (_i=0;_i<g->depth;_i++)                                 \
-                g->print(g->ctx,                                        \
-                         g->indentString,                               \
-                         (unsigned int)strlen(g->indentString));        \
+                PRINT(g, g->indentString,                               \
+                      (unsigned int)strlen(g->indentString));           \
         }                                                               \
     }
 
@@ -204,7 +213,7 @@ yajl_gen_integer(yajl_gen g, long int number)
     char i[32];
     ENSURE_VALID_STATE; ENSURE_NOT_KEY; INSERT_SEP; INSERT_WHITESPACE;
     sprintf(i, "%ld", number);
-    g->print(g->ctx, i, (unsigned int)strlen(i));
+    PRINT(g, i, (unsigned int)strlen(i));
     APPENDED_ATOM;
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
@@ -224,7 +233,7 @@ yajl_gen_double(yajl_gen g, double number)
     if (isnan(number) || isinf(number)) return yajl_gen_invalid_number;
     INSERT_SEP; INSERT_WHITESPACE;
     sprintf(i, "%.20g", number);
-    g->print(g->ctx, i, (unsigned int)strlen(i));
+    PRINT(g, i, (unsigned int)strlen(i));
     APPENDED_ATOM;
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
@@ -240,7 +249,7 @@ yajl_gen_long(yajl_gen g, long val)
     ENSURE_VALID_STATE; ENSURE_NOT_KEY; INSERT_SEP; INSERT_WHITESPACE;
 
     if (val < 0) {
-        g->print(g->ctx, "-", 1);
+        PRINT(g, "-", 1);
         // Avoid overflow. This shouldn't happen because FIXNUMs are 1 bit less
         // than LONGs, but good to be safe.
         uval = 1 + (unsigned long)(-(val + 1));
@@ -253,7 +262,7 @@ yajl_gen_long(yajl_gen g, long val)
         uval /= 10;
         len++;
     } while(uval);
-    g->print(g->ctx, b, len);
+    PRINT(g, b, len);
 
     APPENDED_ATOM;
     FINAL_NEWLINE;
@@ -264,7 +273,7 @@ yajl_gen_status
 yajl_gen_number(yajl_gen g, const char * s, unsigned int l)
 {
     ENSURE_VALID_STATE; ENSURE_NOT_KEY; INSERT_SEP; INSERT_WHITESPACE;
-    g->print(g->ctx, s, l);
+    PRINT(g, s, l);
     APPENDED_ATOM;
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
@@ -275,9 +284,13 @@ yajl_gen_string(yajl_gen g, const unsigned char * str,
                 unsigned int len)
 {
     ENSURE_VALID_STATE; INSERT_SEP; INSERT_WHITESPACE;
-    g->print(g->ctx, "\"", 1);
-    yajl_string_encode2(g->print, g->ctx, str, len, g->htmlSafe);
-    g->print(g->ctx, "\"", 1);
+    PRINT(g, "\"", 1);
+    if (g->print == (yajl_print_t)&yajl_buf_append) {
+        yajl_string_encode((yajl_buf)g->ctx, str, len, g->htmlSafe);
+    } else {
+        yajl_string_encode2(g->print, g->ctx, str, len, g->htmlSafe);
+    }
+    PRINT(g, "\"", 1);
     APPENDED_ATOM;
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
@@ -287,7 +300,7 @@ yajl_gen_status
 yajl_gen_null(yajl_gen g)
 {
     ENSURE_VALID_STATE; ENSURE_NOT_KEY; INSERT_SEP; INSERT_WHITESPACE;
-    g->print(g->ctx, "null", strlen("null"));
+    PRINT(g, "null", strlen("null"));
     APPENDED_ATOM;
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
@@ -299,7 +312,7 @@ yajl_gen_bool(yajl_gen g, int boolean)
     const char * val = boolean ? "true" : "false";
 
 	ENSURE_VALID_STATE; ENSURE_NOT_KEY; INSERT_SEP; INSERT_WHITESPACE;
-    g->print(g->ctx, val, (unsigned int)strlen(val));
+    PRINT(g, val, (unsigned int)strlen(val));
     APPENDED_ATOM;
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
@@ -312,8 +325,8 @@ yajl_gen_map_open(yajl_gen g)
     INCREMENT_DEPTH; 
     
     g->state[g->depth] = yajl_gen_map_start;
-    g->print(g->ctx, "{", 1);
-    if (g->pretty) g->print(g->ctx, "\n", 1);
+    PRINT(g, "{", 1);
+    if (g->pretty) PRINT(g, "\n", 1);
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
 }
@@ -324,10 +337,10 @@ yajl_gen_map_close(yajl_gen g)
     ENSURE_VALID_STATE; 
     DECREMENT_DEPTH;
     
-    if (g->pretty) g->print(g->ctx, "\n", 1);
+    if (g->pretty) PRINT(g, "\n", 1);
     APPENDED_ATOM;
     INSERT_WHITESPACE;
-    g->print(g->ctx, "}", 1);
+    PRINT(g, "}", 1);
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
 }
@@ -338,8 +351,8 @@ yajl_gen_array_open(yajl_gen g)
     ENSURE_VALID_STATE; ENSURE_NOT_KEY; INSERT_SEP; INSERT_WHITESPACE;
     INCREMENT_DEPTH; 
     g->state[g->depth] = yajl_gen_array_start;
-    g->print(g->ctx, "[", 1);
-    if (g->pretty) g->print(g->ctx, "\n", 1);
+    PRINT(g, "[", 1);
+    if (g->pretty) PRINT(g, "\n", 1);
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
 }
@@ -349,10 +362,10 @@ yajl_gen_array_close(yajl_gen g)
 {
     ENSURE_VALID_STATE;
     DECREMENT_DEPTH;
-    if (g->pretty) g->print(g->ctx, "\n", 1);
+    if (g->pretty) PRINT(g, "\n", 1);
     APPENDED_ATOM;
     INSERT_WHITESPACE;
-    g->print(g->ctx, "]", 1);
+    PRINT(g, "]", 1);
     FINAL_NEWLINE;
     return yajl_gen_status_ok;
 }

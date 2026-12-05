@@ -36,6 +36,8 @@
 #include "api/yajl_common.h"
 #include "yajl_alloc.h"
 
+#include <string.h>
+
 /*
  * Implementation/performance notes.  If this were moved to a header
  * only implementation using #define's where possible we might be 
@@ -55,6 +57,16 @@ typedef enum {
  */
 typedef struct yajl_buf_t * yajl_buf;
 
+/* In the header so that yajl_buf_append_fast can be inlined. Use the functions below rather than
+ * the fields. */
+struct yajl_buf_t {
+    yajl_buf_state state;
+    unsigned int len;
+    unsigned int used;
+    unsigned char * data;
+    yajl_alloc_funcs * alloc;
+};
+
 /* allocate a new buffer */
 YAJL_API
 yajl_buf yajl_buf_alloc(yajl_alloc_funcs * alloc);
@@ -66,6 +78,19 @@ void yajl_buf_free(yajl_buf buf);
 /* append a number of bytes to the buffer */
 YAJL_API
 void yajl_buf_append(yajl_buf buf, const void * data, unsigned int len);
+
+/* yajl_buf_append, inlined for when the buffer already has room. */
+static inline void yajl_buf_append_fast(yajl_buf buf, const void * data, unsigned int len)
+{
+    /* yajl_buf_append grows the buffer when len >= len - used. */
+    if (buf->state == yajl_buf_ok && buf->data != NULL && len < buf->len - buf->used) {
+        memcpy(buf->data + buf->used, data, len);
+        buf->used += len;
+        buf->data[buf->used] = 0;
+    } else {
+        yajl_buf_append(buf, data, len);
+    }
+}
 
 /* empty the buffer */
 YAJL_API

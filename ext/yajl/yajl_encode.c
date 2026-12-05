@@ -44,25 +44,63 @@ static void CharToHex(unsigned char c, char * hexBuf)
     hexBuf[1] = hexchar[c & 0x0F];
 }
 
-void
-yajl_string_encode(yajl_buf buf, const unsigned char * str,
-                   unsigned int len, unsigned int htmlSafe)
+/* Bytes yajl_string_encode_impl must look at: ESC_ALWAYS ('"', backslash and control chars) in every
+ * mode, ESC_SOLIDUS ('/') when htmlSafe is 1 or 2, ESC_HTML ('<', '>', '&', and 0xe2, which may
+ * start U+2028 or U+2029) when htmlSafe is 2. Runs of any other byte are copied as they are. */
+#define ESC_ALWAYS 1
+#define ESC_SOLIDUS 2
+#define ESC_HTML 4
+static const unsigned char escapeTable[256] =
 {
-    yajl_string_encode2((const yajl_print_t) &yajl_buf_append, buf, str, len, htmlSafe);
-}
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 1, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 4, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
 
-void
-yajl_string_encode2(const yajl_print_t print,
-                    void * ctx,
-                    const unsigned char * str,
-                    unsigned int len,
-                    unsigned int htmlSafe)
+#if defined(__GNUC__) || defined(__clang__)
+#define YAJL_ENCODE_INLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define YAJL_ENCODE_INLINE static __forceinline
+#else
+#define YAJL_ENCODE_INLINE static inline
+#endif
+
+/* Writes to buf when it's given, else through print. */
+#define EMIT(ptr, n)                                                    \
+    do {                                                                \
+        if (buf) yajl_buf_append_fast(buf, (ptr), (n));                 \
+        else print(ctx, (const char *)(ptr), (n));                      \
+    } while (0)
+
+YAJL_ENCODE_INLINE void
+yajl_string_encode_impl(const yajl_print_t print,
+                        void * ctx,
+                        yajl_buf buf,
+                        const unsigned char * str,
+                        unsigned int len,
+                        unsigned int htmlSafe)
 {
     unsigned int beg = 0;
     unsigned int end = 0;
     unsigned int increment = 0;
     char hexBuf[7];
     char entityBuffer[7];
+    const unsigned char mask = ESC_ALWAYS
+        | ((htmlSafe == 1 || htmlSafe == 2) ? ESC_SOLIDUS : 0)
+        | (htmlSafe == 2 ? ESC_HTML : 0);
     hexBuf[0] = '\\'; hexBuf[1] = 'u'; hexBuf[2] = '0'; hexBuf[3] = '0';
     hexBuf[6] = 0;
 
@@ -70,8 +108,16 @@ yajl_string_encode2(const yajl_print_t print,
     entityBuffer[6] = 0;
 
     while (end < len) {
-        increment = 1;
         const char * escaped = NULL;
+
+        while (end < len && !(escapeTable[str[end]] & mask)) {
+            end++;
+        }
+        if (end >= len) {
+            break;
+        }
+
+        increment = 1;
         switch (str[end]) {
             case '\r': escaped = "\\r"; break;
             case '\n': escaped = "\\n"; break;
@@ -125,15 +171,32 @@ yajl_string_encode2(const yajl_print_t print,
                 break;
         }
         if (escaped != NULL) {
-            print(ctx, (const char *) (str + beg), end - beg);
-            print(ctx, escaped, (unsigned int)strlen(escaped));
+            EMIT(str + beg, end - beg);
+            EMIT(escaped, (unsigned int)strlen(escaped));
             end += increment;
             beg = end;
         } else {
             ++end;
         }
     }
-    print(ctx, (const char *) (str + beg), end - beg);
+    EMIT(str + beg, end - beg);
+}
+
+void
+yajl_string_encode(yajl_buf buf, const unsigned char * str,
+                   unsigned int len, unsigned int htmlSafe)
+{
+    yajl_string_encode_impl(NULL, NULL, buf, str, len, htmlSafe);
+}
+
+void
+yajl_string_encode2(const yajl_print_t print,
+                    void * ctx,
+                    const unsigned char * str,
+                    unsigned int len,
+                    unsigned int htmlSafe)
+{
+    yajl_string_encode_impl(print, ctx, NULL, str, len, htmlSafe);
 }
 
 static void hexToDigit(unsigned int * val, const unsigned char * hex)
