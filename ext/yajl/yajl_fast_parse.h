@@ -24,6 +24,14 @@
 #include "yajl_buf.h"
 #include "yajl_encode.h"
 #include "yajl_swar.h"
+#ifdef FP_DOUBLE
+#include "yajl_strtod.h"
+#endif
+
+#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || \
+    defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)
+#  define YAJL_FP_LE 1
+#endif
 
 /* Deeper nesting is left to yajl, so the container stack needs no allocation. */
 #define FP_MAX_DEPTH 4096
@@ -134,30 +142,149 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, int checkUTF8
     }
 }
 
-/* Scans a number by yajl's grammar. Returns the byte after it, or NULL. */
-static inline const unsigned char *
-yajl_fp_number(const unsigned char * p, const unsigned char * end)
+#ifdef YAJL_FP_LE
+static inline int yajl_fp_is_8digits(uint64_t v)
 {
-    if (p < end && *p == '-') p++;
+    return ((v & UINT64_C(0xF0F0F0F0F0F0F0F0)) == UINT64_C(0x3030303030303030)) &&
+           (((v + UINT64_C(0x0606060606060606)) & UINT64_C(0xF0F0F0F0F0F0F0F0)) == UINT64_C(0x3030303030303030));
+}
+
+static inline uint32_t yajl_fp_parse_8digits(uint64_t v)
+{
+    uint64_t mask = UINT64_C(0x000000FF000000FF);
+    uint64_t mul1 = UINT64_C(0x000F424000000064);
+    uint64_t mul2 = UINT64_C(0x0000271000000001);
+    v -= UINT64_C(0x3030303030303030);
+    v = (v * 10ULL) + (v >> 8);
+    return (uint32_t)((((v & mask) * mul1) + (((v >> 16) & mask) * mul2)) >> 32);
+}
+#endif
+
+/* Scans and parses a number in one pass by yajl's grammar. Emits FP_INT / FP_DOUBLE when
+ * available and exact, otherwise FP_NUMBER. Returns the byte after the number, or NULL on error. */
+static inline const unsigned char *
+yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
+{
+    const unsigned char * start = p;
+    int neg = 0, isFloat = 0, truncated = 0, digits = 0;
+    uint64_t mant = 0;
+    int64_t exp10 = 0;
+
+    if (p < end && *p == '-') {
+        neg = 1;
+        p++;
+    }
     if (p >= end) return NULL;
+
     if (*p == '0') {
         p++;
     } else if (*p >= '1' && *p <= '9') {
-        do p++; while (p < end && FP_IS_DIGIT(*p));
+        mant = (uint64_t)(*p - '0');
+        digits = 1;
+        p++;
+#ifdef YAJL_FP_LE
+        while (end - p >= 8 && digits <= 11) {
+            uint64_t w = yajl_swar_load(p);
+            if (!yajl_fp_is_8digits(w)) break;
+            mant = mant * UINT64_C(100000000) + yajl_fp_parse_8digits(w);
+            digits += 8;
+            p += 8;
+        }
+#endif
+        while (p < end && FP_IS_DIGIT(*p)) {
+            unsigned int d = (unsigned int)(*p - '0');
+            if (digits < 19) {
+                mant = mant * 10ULL + d;
+                digits++;
+            } else {
+                if (d != 0) truncated = 1;
+                exp10++;
+            }
+            p++;
+        }
     } else {
         return NULL;
     }
+
     if (p < end && *p == '.') {
+        const unsigned char * frac_start;
+        isFloat = 1;
         p++;
-        if (p >= end || !FP_IS_DIGIT(*p)) return NULL;
-        do p++; while (p < end && FP_IS_DIGIT(*p));
+        frac_start = p;
+        if (digits == 0) {
+            while (p < end && *p == '0') {
+                exp10--;
+                p++;
+            }
+            if (p < end && FP_IS_DIGIT(*p)) {
+                mant = (uint64_t)(*p - '0');
+                digits = 1;
+                exp10--;
+                p++;
+            }
+        }
+#ifdef YAJL_FP_LE
+        while (end - p >= 8 && digits <= 11 && digits > 0) {
+            uint64_t w = yajl_swar_load(p);
+            if (!yajl_fp_is_8digits(w)) break;
+            mant = mant * UINT64_C(100000000) + yajl_fp_parse_8digits(w);
+            digits += 8;
+            exp10 -= 8;
+            p += 8;
+        }
+#endif
+        while (p < end && FP_IS_DIGIT(*p)) {
+            unsigned int d = (unsigned int)(*p - '0');
+            if (digits < 19) {
+                mant = mant * 10ULL + d;
+                digits++;
+                exp10--;
+            } else {
+                if (d != 0) truncated = 1;
+            }
+            p++;
+        }
+        if (p == frac_start) return NULL;
     }
+
     if (p < end && (*p == 'e' || *p == 'E')) {
+        int exp_neg = 0;
+        int64_t e = 0;
+        isFloat = 1;
         p++;
-        if (p < end && (*p == '+' || *p == '-')) p++;
+        if (p < end && (*p == '+' || *p == '-')) {
+            exp_neg = (*p == '-');
+            p++;
+        }
         if (p >= end || !FP_IS_DIGIT(*p)) return NULL;
-        do p++; while (p < end && FP_IS_DIGIT(*p));
+        do {
+            if (e < 100000) {
+                e = e * 10 + (*p - '0');
+            }
+            p++;
+        } while (p < end && FP_IS_DIGIT(*p));
+        if (e >= 100000 && mant != 0) {
+            truncated = 1;
+        }
+        exp10 += exp_neg ? -e : e;
     }
+
+#ifdef FP_INT
+    if (!isFloat && digits <= 18 && !truncated) {
+        FP_INT(ctx, neg ? -(long long)mant : (long long)mant);
+        return p;
+    }
+#endif
+#ifdef FP_DOUBLE
+    if (isFloat && !truncated) {
+        double d;
+        if (yajl_eisel_lemire(mant, exp10, neg, &d)) {
+            FP_DOUBLE(ctx, d);
+            return p;
+        }
+    }
+#endif
+    FP_NUMBER(ctx, (const char *)start, (unsigned int)(p - start));
     return p;
 }
 
@@ -245,10 +372,8 @@ yajl_fast_parse(void * ctx, const unsigned char * p, const unsigned char * end,
             goto after_value;
         case '-': case '0': case '1': case '2': case '3': case '4':
         case '5': case '6': case '7': case '8': case '9':
-            s = p;
-            p = yajl_fp_number(p, end);
+            p = yajl_fp_number(ctx, p, end);
             if (!p) return 0;
-            FP_NUMBER(ctx, (const char *)s, (unsigned int)(p - s));
             goto after_value;
         default:
             return 0;

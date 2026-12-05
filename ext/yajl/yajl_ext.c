@@ -26,6 +26,7 @@
 #include "yajl_alloc.h"
 #include "yajl_buf.h"
 #include "yajl_encode.h"
+#include "yajl_strtod.h"
 #include "api/yajl_common.h"
 #include "assert.h"
 
@@ -351,6 +352,13 @@ static int yajl_found_number(void * ctx, const char * numberVal, unsigned int nu
             break;
         }
     }
+    if (isFloat) {
+        double d;
+        if (yajl_fast_strtod(numberVal, end, &d)) {
+            yajl_push_value(ctx, rb_float_new(d));
+            return 1;
+        }
+    }
     buf = numberLen < sizeof(stackBuf) ? stackBuf : xmalloc(numberLen + 1);
     memcpy(buf, numberVal, numberLen);
     buf[numberLen] = 0;
@@ -359,6 +367,16 @@ static int yajl_found_number(void * ctx, const char * numberVal, unsigned int nu
         xfree(buf);
     }
     yajl_push_value(ctx, num);
+    return 1;
+}
+
+static inline int yajl_found_int(void * ctx, long long val) {
+    yajl_push_value(ctx, LL2NUM(val));
+    return 1;
+}
+
+static inline int yajl_found_double(void * ctx, double val) {
+    yajl_push_value(ctx, rb_float_new(val));
     return 1;
 }
 
@@ -458,6 +476,8 @@ static yajl_handle yajl_parser_handle(yajl_parser_wrapper * wrapper) {
 #define FP_NULL(ctx) yajl_found_null(ctx)
 #define FP_BOOL(ctx, b) yajl_found_boolean(ctx, b)
 #define FP_NUMBER(ctx, s, n) yajl_found_number(ctx, s, n)
+#define FP_INT(ctx, v) yajl_found_int(ctx, v)
+#define FP_DOUBLE(ctx, d) yajl_found_double(ctx, d)
 #define FP_STRING(ctx, s, n) yajl_found_string(ctx, s, n)
 #define FP_KEY(ctx, s, n) yajl_found_hash_key(ctx, s, n)
 #define FP_START_MAP(ctx) yajl_found_start_hash(ctx)
