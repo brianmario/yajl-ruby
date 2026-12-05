@@ -42,8 +42,6 @@ static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;
 #define GetParser(obj, sval) TypedData_Get_Struct(obj, yajl_parser_wrapper, &yajl_parser_wrapper_type, sval)
 #define GetEncoder(obj, sval) TypedData_Get_Struct(obj, yajl_encoder_wrapper, &yajl_encoder_wrapper_type, sval)
 
-static void yajl_check_and_fire_callback(void * ctx);
-static void yajl_set_static_value(void * ctx, VALUE val);
 static void yajl_encode_part(void * wrapper, VALUE obj, VALUE io);
 static void yajl_parse_chunk(const unsigned char * chunk, unsigned int len, yajl_handle parser);
 
@@ -71,11 +69,23 @@ static yajl_callbacks callbacks = {
     yajl_found_end_array
 };
 
+/* An open array or hash: where its values start on the value stack. */
 typedef struct {
-    VALUE builderStack;
+    long start;
+    int isHash;
+} yajl_builder_frame;
+
+typedef struct {
     VALUE parse_complete_callback;
-    int nestedArrayLevel;
-    int nestedHashLevel;
+    /* Values waiting for their container to close, in order (a hash's keys and values alternate).
+     * A completed top-level value waits at the bottom when there's no callback. Marked by the GC. */
+    VALUE *values;
+    long valuesLen;
+    long valuesCapa;
+    yajl_builder_frame *frames;
+    long depth;
+    long framesCapa;
+    rb_encoding *internalEncoding; /* Encoding.default_internal when the current parse started */
     int objectsFound;
     int symbolizeKeys;
     yajl_handle parser;

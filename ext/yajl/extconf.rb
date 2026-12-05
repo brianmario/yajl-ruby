@@ -9,4 +9,10 @@ if ENV['SANITIZE']
   $LDFLAGS << ' -fsanitize=address'
 end
 
+# Faster ways to build the parsed objects, where this Ruby has them.
+# 2.6 exports rb_hash_bulk_insert but doesn't declare it in its public headers.
+have_func('rb_hash_bulk_insert', 'ruby.h') if RUBY_VERSION >= '2.7'
+have_func('rb_hash_new_capa', 'ruby.h')
+have_func('rb_enc_interned_str', 'ruby/encoding.h')
+
 create_makefile('yajl/yajl')
