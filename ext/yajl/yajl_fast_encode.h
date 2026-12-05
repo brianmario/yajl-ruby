@@ -14,6 +14,7 @@
 #include <limits.h>
 #include <math.h>
 #include "yajl_swar.h"
+#include "yajl_dtoa.h"
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #  define YAJL_ENC_NEON 1
@@ -26,12 +27,15 @@
 #if defined(__GNUC__) || defined(__clang__)
 #  define YAJL_ENC_ALWAYS_INLINE static inline __attribute__((always_inline))
 #  define YAJL_ENC_NOINLINE static __attribute__((noinline))
+#  define YAJL_ENC_NORETURN __attribute__((noreturn))
 #elif defined(_MSC_VER)
 #  define YAJL_ENC_ALWAYS_INLINE static __forceinline
 #  define YAJL_ENC_NOINLINE static __declspec(noinline)
+#  define YAJL_ENC_NORETURN __declspec(noreturn)
 #else
 #  define YAJL_ENC_ALWAYS_INLINE static inline
 #  define YAJL_ENC_NOINLINE static
+#  define YAJL_ENC_NORETURN
 #endif
 
 #define YAJL_ENC_STACK_SIZE 4096
@@ -511,33 +515,31 @@ YAJL_ENC_ALWAYS_INLINE void yajl_enc_write_raw(yajl_enc_ctx *ctx, const char *s,
     }
 }
 
-/* Encodes a Ruby Float or Bignum using #to_s (until Commit 2 replaces Float#to_s with Dragonbox). */
-YAJL_ENC_NOINLINE void yajl_enc_float_or_bignum(yajl_enc_ctx *ctx, VALUE obj)
+YAJL_ENC_NOINLINE YAJL_ENC_NORETURN void yajl_enc_raise_invalid_float(double d)
+{
+    if (isnan(d)) {
+        rb_raise(cEncodeError, "'NaN' is an invalid number");
+    }
+    rb_raise(cEncodeError, "'%sInfinity' is an invalid number", d < 0 ? "-" : "");
+}
+
+static inline void yajl_enc_float(yajl_enc_ctx *ctx, VALUE obj)
+{
+    double d = RFLOAT_VALUE(obj);
+    if (RB_UNLIKELY(isnan(d) || isinf(d))) {
+        yajl_enc_raise_invalid_float(d);
+    }
+    yajl_enc_ensure(ctx, 32);
+    ctx->ptr = yajl_dtoa_ruby(ctx->ptr, d);
+}
+
+/* Encodes a Ruby Bignum using #to_s. */
+YAJL_ENC_NOINLINE void yajl_enc_bignum(yajl_enc_ctx *ctx, VALUE obj)
 {
     size_t used = yajl_enc_sync_before_ruby(ctx);
-    VALUE str;
-    const char *cptr;
-    size_t len;
-
-    if (RB_TYPE_P(obj, T_FLOAT)) {
-        double d = RFLOAT_VALUE(obj);
-        if (RB_UNLIKELY(isnan(d))) {
-            rb_raise(cEncodeError, "'NaN' is an invalid number");
-        }
-        if (RB_UNLIKELY(isinf(d))) {
-            rb_raise(cEncodeError, "'%sInfinity' is an invalid number", d < 0 ? "-" : "");
-        }
-    }
-    str = rb_funcall(obj, intern_to_s, 0);
+    VALUE str = rb_funcall(obj, intern_to_s, 0);
     yajl_enc_sync_after_ruby(ctx, used);
-    cptr = RSTRING_PTR(str);
-    len = (size_t)RSTRING_LEN(str);
-    if (RB_UNLIKELY((len >= 3 && memcmp(cptr, "NaN", 3) == 0) ||
-                    (len >= 8 && memcmp(cptr, "Infinity", 8) == 0) ||
-                    (len >= 9 && memcmp(cptr, "-Infinity", 9) == 0))) {
-        rb_raise(cEncodeError, "'%s' is an invalid number", cptr);
-    }
-    yajl_enc_write_raw(ctx, cptr, len);
+    yajl_enc_write_raw(ctx, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
     RB_GC_GUARD(str);
 }
 
@@ -717,6 +719,36 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
                         }
                     }
                 }
+                if (RB_TYPE_P(elem, T_FLOAT)) {
+                    /* Tight register-resident run for contiguous Floats (e.g. GeoJSON coordinate pairs). */
+                    char *dst = ctx->ptr;
+                    char *end = ctx->end;
+                    for (;;) {
+                        double d = RFLOAT_VALUE(elem);
+                        if (RB_UNLIKELY(isnan(d) || isinf(d))) {
+                            ctx->ptr = dst;
+                            yajl_enc_raise_invalid_float(d);
+                        }
+                        if (RB_UNLIKELY((size_t)(end - dst) < 34)) {
+                            ctx->ptr = dst;
+                            yajl_enc_grow(ctx, 34);
+                            dst = ctx->ptr;
+                            end = ctx->end;
+                            elems = RARRAY_CONST_PTR(obj);
+                        }
+                        if (idx > 0) *dst++ = ',';
+                        dst = yajl_dtoa_ruby(dst, d);
+                        if (++idx >= len) {
+                            ctx->ptr = dst;
+                            goto array_done;
+                        }
+                        elem = elems[idx];
+                        if (!RB_TYPE_P(elem, T_FLOAT)) {
+                            ctx->ptr = dst;
+                            break;
+                        }
+                    }
+                }
                 if (RB_TYPE_P(elem, T_STRING)) {
                     if (idx > 0) {
                         yajl_enc_ensure(ctx, 1);
@@ -781,8 +813,10 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
             ctx->ptr += 5;
             return;
         case T_FLOAT:
+            yajl_enc_float(ctx, obj);
+            return;
         case T_BIGNUM:
-            yajl_enc_float_or_bignum(ctx, obj);
+            yajl_enc_bignum(ctx, obj);
             return;
         case T_SYMBOL: {
             VALUE s = rb_sym2str(obj);
@@ -916,8 +950,10 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
             ctx->ptr += 5;
             return;
         case T_FLOAT:
+            yajl_enc_float(ctx, obj);
+            return;
         case T_BIGNUM:
-            yajl_enc_float_or_bignum(ctx, obj);
+            yajl_enc_bignum(ctx, obj);
             return;
         case T_SYMBOL: {
             VALUE s = rb_sym2str(obj);
