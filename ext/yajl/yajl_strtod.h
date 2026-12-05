@@ -15,10 +15,13 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #  define YAJL_STRTOD_INLINE static inline __attribute__((always_inline))
+#  define YAJL_STRTOD_NOINLINE static __attribute__((noinline))
 #elif defined(_MSC_VER)
 #  define YAJL_STRTOD_INLINE static __forceinline
+#  define YAJL_STRTOD_NOINLINE static __declspec(noinline)
 #else
 #  define YAJL_STRTOD_INLINE static inline
+#  define YAJL_STRTOD_NOINLINE static
 #endif
 
 #ifndef RB_UNLIKELY
@@ -79,17 +82,56 @@ YAJL_STRTOD_INLINE yajl_u128_t yajl_strtod_umul128(uint64_t a, uint64_t b)
     return r;
 }
 
+YAJL_STRTOD_NOINLINE int yajl_eisel_lemire_refine(uint64_t m, uint64_t w_lo, yajl_u128_t prod,
+                                                  int q, int lz, int neg, double *out)
+{
+    yajl_u128_t p_lo = yajl_strtod_umul128(m, w_lo);
+    uint64_t new_lo = prod.lo + p_lo.hi;
+    uint64_t carry = (new_lo < prod.lo) ? 1ULL : 0ULL;
+    uint64_t sig54, low_mask, mant53, bits;
+    int upperbit, b_q, ieee_exp;
+
+    prod.lo = new_lo;
+    prod.hi += carry;
+
+    upperbit = (int)(prod.hi >> 63);
+    sig54 = prod.hi >> (upperbit + 9);
+    low_mask = (UINT64_C(1) << (upperbit + 9)) - 1ULL;
+
+    /* P_exact >> 64 is either prod or prod + 1: give up on carry or exact-tie ambiguity. */
+    if (((prod.hi & low_mask) == low_mask && prod.lo == UINT64_MAX) ||
+        ((prod.hi & low_mask) == 0 && (sig54 & 1ULL) && prod.lo == 0)) {
+        return 0;
+    }
+
+    b_q = yajl_strtod_floor_div_pow2((int32_t)q * 1741647, 19);
+    ieee_exp = b_q - lz + upperbit + 1086;
+
+    mant53 = (sig54 + 1ULL) >> 1;
+    if (RB_UNLIKELY(mant53 == (UINT64_C(1) << 53))) {
+        mant53 >>= 1;
+        ieee_exp++;
+    }
+    if (RB_UNLIKELY(ieee_exp <= 0 || ieee_exp >= 2047)) {
+        return 0;
+    }
+
+    bits = ((uint64_t)neg << 63) | ((uint64_t)ieee_exp << 52) | (mant53 & UINT64_C(0x000FFFFFFFFFFFFF));
+    memcpy(out, &bits, sizeof(bits));
+    return 1;
+}
+
 /*
  * Computes (-1)^neg * mant * 10^exp10 as an exact IEEE-754 binary64 double.
  * Returns 1 on success (writing *out), or 0 if strtod fallback is required.
  */
-static inline int yajl_eisel_lemire(uint64_t mant, int64_t exp10, int neg, double *out)
+YAJL_STRTOD_INLINE int yajl_eisel_lemire(uint64_t mant, int64_t exp10, int neg, double *out)
 {
     uint64_t m, w_hi, w_lo, sig54, low_mask, mant53, bits;
     yajl_u128_t entry, prod;
     int lz, q, b_q, upperbit, ieee_exp;
 
-    if (mant == 0) {
+    if (RB_UNLIKELY(mant == 0)) {
         bits = (uint64_t)neg << 63;
         memcpy(out, &bits, sizeof(bits));
         return 1;
@@ -107,7 +149,7 @@ static inline int yajl_eisel_lemire(uint64_t mant, int64_t exp10, int neg, doubl
         return 1;
     }
 
-    if (exp10 < YAJL_POW10_MIN_Q || exp10 > 308) {
+    if (RB_UNLIKELY(exp10 < YAJL_POW10_MIN_Q || exp10 > 308)) {
         return 0;
     }
 
@@ -133,21 +175,7 @@ static inline int yajl_eisel_lemire(uint64_t mant, int64_t exp10, int neg, doubl
     /* Refine with the second 64x64 multiply if carry or halfway ambiguity is possible. */
     if (RB_UNLIKELY((prod.hi & low_mask) == low_mask ||
                     ((prod.hi & low_mask) == 0 && (sig54 & 1ULL) && prod.lo == 0))) {
-        yajl_u128_t p_lo = yajl_strtod_umul128(m, w_lo);
-        uint64_t new_lo = prod.lo + p_lo.hi;
-        uint64_t carry = (new_lo < prod.lo) ? 1ULL : 0ULL;
-        prod.lo = new_lo;
-        prod.hi += carry;
-
-        upperbit = (int)(prod.hi >> 63);
-        sig54 = prod.hi >> (upperbit + 9);
-        low_mask = (UINT64_C(1) << (upperbit + 9)) - 1ULL;
-
-        /* P_exact >> 64 is either prod or prod + 1: give up on carry or exact-tie ambiguity. */
-        if (((prod.hi & low_mask) == low_mask && prod.lo == UINT64_MAX) ||
-            ((prod.hi & low_mask) == 0 && (sig54 & 1ULL) && prod.lo == 0)) {
-            return 0;
-        }
+        return yajl_eisel_lemire_refine(m, w_lo, prod, q, lz, neg, out);
     }
 
     b_q = yajl_strtod_floor_div_pow2((int32_t)q * 1741647, 19);

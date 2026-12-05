@@ -74,18 +74,33 @@ static yajl_alloc_funcs rb_alloc_funcs = {
  * Values wait on the wrapper's value stack until their container closes, and each array or hash is
  * then made in one go from its slice of the stack. */
 
-static inline void yajl_push_raw(yajl_parser_wrapper * wrapper, VALUE val) {
+#if defined(__GNUC__) || defined(__clang__)
+#  define YAJL_EXT_INLINE static inline __attribute__((always_inline))
+#  define YAJL_EXT_NOINLINE static __attribute__((noinline))
+#elif defined(_MSC_VER)
+#  define YAJL_EXT_INLINE static __forceinline
+#  define YAJL_EXT_NOINLINE static __declspec(noinline)
+#else
+#  define YAJL_EXT_INLINE static inline
+#  define YAJL_EXT_NOINLINE static
+#endif
+
+YAJL_EXT_NOINLINE void yajl_grow_values(yajl_parser_wrapper * wrapper) {
+    long capa = wrapper->valuesCapa ? wrapper->valuesCapa * 2 : 64;
+    /* Can run the GC, which marks the old stack. */
+    REALLOC_N(wrapper->values, VALUE, capa);
+    wrapper->valuesCapa = capa;
+}
+
+YAJL_EXT_INLINE void yajl_push_raw(yajl_parser_wrapper * wrapper, VALUE val) {
     if (RB_UNLIKELY(wrapper->valuesLen == wrapper->valuesCapa)) {
-        long capa = wrapper->valuesCapa ? wrapper->valuesCapa * 2 : 64;
-        /* Can run the GC, which marks the old stack, and val from this frame. */
-        REALLOC_N(wrapper->values, VALUE, capa);
-        wrapper->valuesCapa = capa;
+        yajl_grow_values(wrapper);
     }
     wrapper->values[wrapper->valuesLen++] = val;
 }
 
 /* Hands a completed top-level value to the callback, or keeps it for #parse to return. */
-static void yajl_complete_value(yajl_parser_wrapper * wrapper, VALUE val) {
+YAJL_EXT_NOINLINE void yajl_complete_value(yajl_parser_wrapper * wrapper, VALUE val) {
     if (wrapper->parse_complete_callback != Qnil) {
         rb_funcall(wrapper->parse_complete_callback, intern_call, 1, val);
     } else {
@@ -97,21 +112,25 @@ static void yajl_complete_value(yajl_parser_wrapper * wrapper, VALUE val) {
     }
 }
 
-static inline void yajl_push_value(void * ctx, VALUE val) {
+YAJL_EXT_INLINE void yajl_push_value(void * ctx, VALUE val) {
     yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
-    if (wrapper->depth == 0) {
+    if (RB_UNLIKELY(wrapper->depth == 0)) {
         yajl_complete_value(wrapper, val);
     } else {
         yajl_push_raw(wrapper, val);
     }
 }
 
-static void yajl_open_container(void * ctx, int isHash) {
+YAJL_EXT_NOINLINE void yajl_grow_frames(yajl_parser_wrapper * wrapper) {
+    long capa = wrapper->framesCapa ? wrapper->framesCapa * 2 : 32;
+    REALLOC_N(wrapper->frames, yajl_builder_frame, capa);
+    wrapper->framesCapa = capa;
+}
+
+YAJL_EXT_INLINE void yajl_open_container(void * ctx, int isHash) {
     yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
     if (RB_UNLIKELY(wrapper->depth == wrapper->framesCapa)) {
-        long capa = wrapper->framesCapa ? wrapper->framesCapa * 2 : 32;
-        REALLOC_N(wrapper->frames, yajl_builder_frame, capa);
-        wrapper->framesCapa = capa;
+        yajl_grow_frames(wrapper);
     }
     wrapper->frames[wrapper->depth].start = wrapper->valuesLen;
     wrapper->frames[wrapper->depth].isHash = isHash;
@@ -370,75 +389,213 @@ static int yajl_found_number(void * ctx, const char * numberVal, unsigned int nu
     return 1;
 }
 
-static inline int yajl_found_int(void * ctx, long long val) {
+YAJL_EXT_INLINE int yajl_found_int(void * ctx, long long val) {
     yajl_push_value(ctx, LL2NUM(val));
     return 1;
 }
 
-static inline int yajl_found_double(void * ctx, double val) {
+YAJL_EXT_INLINE int yajl_found_double(void * ctx, double val) {
     yajl_push_value(ctx, rb_float_new(val));
     return 1;
 }
 
 static int yajl_found_string(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
     yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
-    VALUE str = rb_enc_str_new((const char *)stringVal, stringLen, utf8Encoding);
-    if (wrapper->internalEncoding) {
+    VALUE str = rb_utf8_str_new((const char *)stringVal, stringLen);
+    if (RB_UNLIKELY(wrapper->internalEncoding != NULL)) {
       str = rb_str_export_to_enc(str, wrapper->internalEncoding);
     }
     yajl_push_value(ctx, str);
     return 1;
 }
 
-#ifdef HAVE_RB_ENC_INTERNED_STR
-/* Hash keys repeat, and interning one means hashing it and probing the VM's string table. A small
- * direct-mapped cache of the keys this parser has interned saves most of that. A miss, or a
- * collision, just interns the key as before. */
-static VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
-    unsigned int h = 2166136261u, i;
-    VALUE * slot, key;
+YAJL_EXT_INLINE int yajl_found_string_ascii(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
+    yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
+    VALUE str = rb_utf8_str_new((const char *)stringVal, stringLen);
+    ENC_CODERANGE_SET(str, ENC_CODERANGE_7BIT);
+    if (RB_UNLIKELY(wrapper->internalEncoding != NULL)) {
+      str = rb_str_export_to_enc(str, wrapper->internalEncoding);
+    }
+    yajl_push_value(ctx, str);
+    return 1;
+}
 
-    if (len > KEY_CACHE_MAX_LEN) {
-        return rb_enc_interned_str(ptr, len, utf8Encoding);
+YAJL_EXT_INLINE int yajl_found_empty_hash(void * ctx) {
+    yajl_push_value(ctx, rb_hash_new());
+    return 1;
+}
+
+YAJL_EXT_INLINE int yajl_found_empty_array(void * ctx) {
+    yajl_push_value(ctx, rb_ary_new());
+    return 1;
+}
+
+YAJL_EXT_INLINE uint32_t yajl_key_hash(const char * p, unsigned int len) {
+    uint64_t h = len;
+    if (len >= 8) {
+        uint64_t a, b;
+        memcpy(&a, p, 8);
+        memcpy(&b, p + len - 8, 8);
+        h = (a ^ (b * UINT64_C(0x9E3779B97F4A7C15))) ^ (h * UINT64_C(0xBF58476D1CE4E5B9));
+    } else if (len >= 4) {
+        uint32_t a, b;
+        memcpy(&a, p, 4);
+        memcpy(&b, p + len - 4, 4);
+        h = (((uint64_t)a << 32) | b) ^ (h * UINT64_C(0x9E3779B97F4A7C15));
+    } else if (len > 0) {
+        h = ((uint64_t)(unsigned char)p[0] << 16) |
+            ((uint64_t)(unsigned char)p[len >> 1] << 8) |
+            (unsigned char)p[len - 1];
+        h ^= (uint64_t)len << 24;
+    }
+    h ^= h >> 33;
+    h *= UINT64_C(0xFF51AFD7ED558CCD);
+    h ^= h >> 33;
+    return (uint32_t)h;
+}
+
+YAJL_EXT_INLINE int yajl_key_eq(const char * a, const char * b, unsigned int len) {
+    if (len >= 8) {
+        unsigned int i = 0;
+        for (; i + 8 <= len; i += 8) {
+            uint64_t wa, wb;
+            memcpy(&wa, a + i, 8);
+            memcpy(&wb, b + i, 8);
+            if (wa != wb) return 0;
+        }
+        if (i < len) {
+            uint64_t wa, wb;
+            memcpy(&wa, a + len - 8, 8);
+            memcpy(&wb, b + len - 8, 8);
+            return wa == wb;
+        }
+        return 1;
+    }
+    if (len >= 4) {
+        uint32_t wa1, wb1, wa2, wb2;
+        memcpy(&wa1, a, 4); memcpy(&wb1, b, 4);
+        memcpy(&wa2, a + len - 4, 4); memcpy(&wb2, b + len - 4, 4);
+        return (wa1 == wb1) & (wa2 == wb2);
+    }
+    if (len >= 2) {
+        uint16_t wa1, wb1;
+        memcpy(&wa1, a, 2); memcpy(&wb1, b, 2);
+        return (wa1 == wb1) & (a[len - 1] == b[len - 1]);
+    }
+    return len == 0 || a[0] == b[0];
+}
+
+YAJL_EXT_NOINLINE void yajl_alloc_key_cache(yajl_parser_wrapper * wrapper) {
+    wrapper->keyCache = ZALLOC_N(VALUE, KEY_CACHE_SIZE);
+}
+
+#ifdef HAVE_RB_ENC_INTERNED_STR
+#define KEY_CACHE_SETS (KEY_CACHE_SIZE / 2)
+
+YAJL_EXT_NOINLINE VALUE yajl_cached_key_miss(yajl_parser_wrapper * wrapper, VALUE * slot,
+                                             const char * ptr, unsigned int len) {
+    VALUE key = rb_enc_interned_str(ptr, len, utf8Encoding);
+    if (slot) {
+        slot[1] = slot[0];
+        slot[0] = key;
+    }
+    return key;
+}
+
+/* Hash keys repeat, and interning one means hashing it and probing the VM's string table. A small
+ * 2-way set-associative cache of the keys this parser has interned eliminates conflict misses on
+ * real-world documents. A miss just interns the key as before. */
+YAJL_EXT_INLINE VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
+    VALUE * slot, k0, k1;
+
+    if (RB_UNLIKELY(len > KEY_CACHE_MAX_LEN || wrapper->noKeyCache)) {
+        return yajl_cached_key_miss(wrapper, NULL, ptr, len);
     }
     if (RB_UNLIKELY(!wrapper->keyCache)) {
-        wrapper->keyCache = ZALLOC_N(VALUE, KEY_CACHE_SIZE);
+        yajl_alloc_key_cache(wrapper);
     }
-    for (i = 0; i < len; i++) {
-        h = (h ^ (unsigned char)ptr[i]) * 16777619u;
+    slot = &wrapper->keyCache[(yajl_key_hash(ptr, len) & (KEY_CACHE_SETS - 1)) * 2];
+    k0 = slot[0];
+    if (RB_LIKELY(k0 && (unsigned long)RSTRING_LEN(k0) == len && yajl_key_eq(RSTRING_PTR(k0), ptr, len))) {
+        return k0;
     }
-    slot = &wrapper->keyCache[h & (KEY_CACHE_SIZE - 1)];
-    key = *slot;
-    if (key && (unsigned long)RSTRING_LEN(key) == len && memcmp(RSTRING_PTR(key), ptr, len) == 0) {
-        return key;
+    k1 = slot[1];
+    if (k1 && (unsigned long)RSTRING_LEN(k1) == len && yajl_key_eq(RSTRING_PTR(k1), ptr, len)) {
+        slot[0] = k1;
+        slot[1] = k0;
+        return k1;
     }
-    key = rb_enc_interned_str(ptr, len, utf8Encoding);
-    *slot = key;
-    return key;
+    return yajl_cached_key_miss(wrapper, slot, ptr, len);
 }
 #endif
 
-static int yajl_found_hash_key(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
+YAJL_EXT_NOINLINE VALUE yajl_hash_key_slow(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
+    if (wrapper->symbolizeKeys) {
+        if (RB_LIKELY(len <= KEY_CACHE_MAX_LEN && !wrapper->noKeyCache)) {
+            VALUE * slot, k0, k1, sym;
+            if (RB_UNLIKELY(!wrapper->keyCache)) {
+                yajl_alloc_key_cache(wrapper);
+            }
+            slot = &wrapper->keyCache[(yajl_key_hash(ptr, len) & ((KEY_CACHE_SIZE / 2) - 1)) * 2];
+            k0 = slot[0];
+            if (k0) {
+                VALUE s = rb_sym2str(k0);
+                if ((unsigned long)RSTRING_LEN(s) == len && yajl_key_eq(RSTRING_PTR(s), ptr, len)) {
+                    return k0;
+                }
+            }
+            k1 = slot[1];
+            if (k1) {
+                VALUE s = rb_sym2str(k1);
+                if ((unsigned long)RSTRING_LEN(s) == len && yajl_key_eq(RSTRING_PTR(s), ptr, len)) {
+                    slot[0] = k1;
+                    slot[1] = k0;
+                    return k1;
+                }
+            }
+            sym = ID2SYM(rb_intern3(ptr, len, utf8Encoding));
+            slot[1] = k0;
+            slot[0] = sym;
+            return sym;
+        }
+        return ID2SYM(rb_intern3(ptr, len, utf8Encoding));
+    }
+    {
+        VALUE keyStr = rb_utf8_str_new(ptr, len);
+        return rb_str_export_to_enc(keyStr, wrapper->internalEncoding);
+    }
+}
+
+YAJL_EXT_INLINE int yajl_fp_found_hash_key(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
     yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
     VALUE keyStr;
 
-    if (wrapper->symbolizeKeys) {
-        ID id = rb_intern3((const char *)stringVal, stringLen, utf8Encoding);
-        keyStr = ID2SYM(id);
-    } else if (!wrapper->internalEncoding) {
-        /* The hash would freeze and intern the key anyway. */
+    if (RB_LIKELY(!wrapper->symbolizeKeys && !wrapper->internalEncoding)) {
 #ifdef HAVE_RB_ENC_INTERNED_STR
         keyStr = yajl_cached_key(wrapper, (const char *)stringVal, stringLen);
 #else
-        keyStr = rb_enc_str_new((const char *)stringVal, stringLen, utf8Encoding);
+        keyStr = rb_utf8_str_new((const char *)stringVal, stringLen);
 #endif
     } else {
-        keyStr = rb_enc_str_new((const char *)stringVal, stringLen, utf8Encoding);
-        keyStr = rb_str_export_to_enc(keyStr, wrapper->internalEncoding);
+        keyStr = yajl_hash_key_slow(wrapper, (const char *)stringVal, stringLen);
     }
-    /* A key is never a whole document, and its hash is open, so it goes straight on the stack. */
     yajl_push_raw(wrapper, keyStr);
     return 1;
+}
+
+static int yajl_found_hash_key(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
+    return yajl_fp_found_hash_key(ctx, stringVal, stringLen);
+}
+
+YAJL_EXT_NOINLINE yajl_buf yajl_get_decode_buf(void * ctx) {
+    yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
+    if (wrapper->noKeyCache) {
+        return NULL;
+    }
+    if (!wrapper->decodeBuf) {
+        wrapper->decodeBuf = yajl_buf_alloc(&rb_alloc_funcs);
+    }
+    return wrapper->decodeBuf;
 }
 
 static int yajl_found_start_hash(void * ctx) {
@@ -479,11 +636,15 @@ static yajl_handle yajl_parser_handle(yajl_parser_wrapper * wrapper) {
 #define FP_INT(ctx, v) yajl_found_int(ctx, v)
 #define FP_DOUBLE(ctx, d) yajl_found_double(ctx, d)
 #define FP_STRING(ctx, s, n) yajl_found_string(ctx, s, n)
-#define FP_KEY(ctx, s, n) yajl_found_hash_key(ctx, s, n)
+#define FP_STRING_ASCII(ctx, s, n) yajl_found_string_ascii(ctx, s, n)
+#define FP_KEY(ctx, s, n) yajl_fp_found_hash_key(ctx, s, n)
 #define FP_START_MAP(ctx) yajl_found_start_hash(ctx)
 #define FP_END_MAP(ctx) yajl_found_end_hash(ctx)
 #define FP_START_ARRAY(ctx) yajl_found_start_array(ctx)
 #define FP_END_ARRAY(ctx) yajl_found_end_array(ctx)
+#define FP_EMPTY_MAP(ctx) yajl_found_empty_hash(ctx)
+#define FP_EMPTY_ARRAY(ctx) yajl_found_empty_array(ctx)
+#define FP_GET_DECODE_BUF(ctx, fallback) yajl_get_decode_buf(ctx)
 #include "yajl_fast_parse.h"
 
 /* Parses a whole String in one go, for #parse with no block or callback on a parser that hasn't
@@ -496,9 +657,6 @@ static int yajl_try_fast_parse(yajl_parser_wrapper * wrapper, VALUE input, VALUE
 
     if ((unsigned long)len > UINT_MAX) {
         return 0;
-    }
-    if (!wrapper->decodeBuf) {
-        wrapper->decodeBuf = yajl_buf_alloc(&rb_alloc_funcs);
     }
     ok = yajl_fast_parse((void *)wrapper, ptr, ptr + len, wrapper->allowComments, wrapper->checkUTF8,
                          wrapper->decodeBuf);
@@ -566,12 +724,118 @@ static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE klass) {
     wrapper->allowComments = allowComments;
     wrapper->checkUTF8 = checkUTF8;
     wrapper->used = 0;
+    wrapper->noKeyCache = 0;
     wrapper->decodeBuf = NULL;
     wrapper->objectsFound = 0;
     wrapper->symbolizeKeys = symbolizeKeys;
     wrapper->parse_complete_callback = Qnil;
     rb_obj_call_init(obj, 0, 0);
     return obj;
+}
+
+static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
+    VALUE input, opts = Qnil, rbufsize = Qnil;
+    int allowComments = 1, checkUTF8 = 1, symbolizeKeys = 0;
+
+    rb_scan_args(argc, argv, "12", &input, &opts, &rbufsize);
+
+    if (RB_LIKELY(klass == cParser && !rb_block_given_p() && RB_TYPE_P(input, T_STRING))) {
+        long len;
+        if (opts != Qnil) {
+            Check_Type(opts, T_HASH);
+            if (rb_hash_aref(opts, sym_allow_comments) == Qfalse) {
+                allowComments = 0;
+            }
+            if (rb_hash_aref(opts, sym_check_utf8) == Qfalse) {
+                checkUTF8 = 0;
+            }
+            if (rb_hash_aref(opts, sym_symbolize_keys) == Qtrue || rb_hash_aref(opts, sym_symbolize_names) == Qtrue) {
+                symbolizeKeys = 1;
+            }
+        }
+        if (rbufsize != Qnil) {
+            Check_Type(rbufsize, T_FIXNUM);
+        }
+
+        len = RSTRING_LEN(input);
+        /* Tiny JSON strings (<= 64 bytes) fit entirely on the C stack with zero heap allocations:
+         * max values <= 33 < 40 and max depth <= 64 < 68, so neither stack array can grow. */
+        if (len <= 64) {
+            VALUE stack_values[40];
+            yajl_builder_frame stack_frames[68];
+            yajl_parser_wrapper w;
+            const unsigned char * ptr = (const unsigned char *)RSTRING_PTR(input);
+            VALUE result;
+
+            w.parse_complete_callback = Qnil;
+            w.values = stack_values;
+            w.valuesLen = 0;
+            w.valuesCapa = 40;
+            w.frames = stack_frames;
+            w.depth = 0;
+            w.framesCapa = 68;
+            w.internalEncoding = rb_default_internal_encoding();
+            w.keyCache = NULL;
+            w.objectsFound = 0;
+            w.symbolizeKeys = symbolizeKeys;
+            w.allowComments = allowComments;
+            w.checkUTF8 = checkUTF8;
+            w.used = 1;
+            w.noKeyCache = 1;
+            w.decodeBuf = NULL;
+            w.parser = NULL;
+
+            if (RB_LIKELY(yajl_fast_parse((void *)&w, ptr, ptr + len, allowComments, checkUTF8, NULL) &&
+                          w.depth == 0)) {
+                result = yajl_take_result(&w);
+                RB_GC_GUARD(input);
+                return result;
+            }
+            RB_GC_GUARD(input);
+        } else {
+            yajl_parser_wrapper * wrapper;
+            VALUE parser_obj = TypedData_Make_Struct(cParser, yajl_parser_wrapper, &yajl_parser_wrapper_type, wrapper);
+            VALUE result;
+
+            wrapper->parser = NULL;
+            wrapper->values = NULL;
+            wrapper->valuesLen = wrapper->valuesCapa = 0;
+            wrapper->frames = NULL;
+            wrapper->depth = wrapper->framesCapa = 0;
+            wrapper->internalEncoding = rb_default_internal_encoding();
+            wrapper->keyCache = NULL;
+            wrapper->allowComments = allowComments;
+            wrapper->checkUTF8 = checkUTF8;
+            wrapper->used = 1;
+            wrapper->noKeyCache = 0;
+            wrapper->decodeBuf = NULL;
+            wrapper->objectsFound = 0;
+            wrapper->symbolizeKeys = symbolizeKeys;
+            wrapper->parse_complete_callback = Qnil;
+
+            if (RB_LIKELY(yajl_try_fast_parse(wrapper, input, &result))) {
+                RB_GC_GUARD(parser_obj);
+                return result;
+            }
+            /* Error or multi-document string: fall through to yajl for exact error reporting. */
+            yajl_parse_chunk((const unsigned char *)RSTRING_PTR(input), (unsigned int)RSTRING_LEN(input),
+                             yajl_parser_handle(wrapper));
+            yajl_parse_complete(yajl_parser_handle(wrapper));
+            result = yajl_take_result(wrapper);
+            RB_GC_GUARD(parser_obj);
+            RB_GC_GUARD(input);
+            return result;
+        }
+    }
+
+    {
+        VALUE parser = (opts != Qnil) ? rb_funcall(klass, intern_new, 1, opts) : rb_funcall(klass, intern_new, 0);
+        VALUE call_argv[2] = { input, rbufsize };
+        if (rb_block_given_p()) {
+            return rb_funcall_with_block(parser, intern_parse, 2, call_argv, rb_block_proc());
+        }
+        return rb_funcall(parser, intern_parse, 2, input, rbufsize);
+    }
 }
 
 /*
@@ -1549,6 +1813,7 @@ void Init_yajl() {
     cParser = rb_define_class_under(mYajl, "Parser", rb_cObject);
     rb_undef_alloc_func(cParser);
     rb_define_singleton_method(cParser, "new", rb_yajl_parser_new, -1);
+    rb_define_singleton_method(cParser, "parse", rb_yajl_parser_s_parse, -1);
     rb_define_method(cParser, "initialize", rb_yajl_parser_init, -1);
     rb_define_method(cParser, "parse", rb_yajl_parser_parse, -1);
     rb_define_method(cParser, "parse_chunk", rb_yajl_parser_parse_chunk, 1);
@@ -1579,6 +1844,7 @@ void Init_yajl() {
     intern_write = rb_intern("write");
     intern_new = rb_intern("new");
     intern_encode = rb_intern("encode");
+    intern_parse = rb_intern("parse");
 
     sym_allow_comments = ID2SYM(rb_intern("allow_comments"));
     sym_check_utf8 = ID2SYM(rb_intern("check_utf8"));

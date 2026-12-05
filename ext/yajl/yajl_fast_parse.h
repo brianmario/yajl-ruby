@@ -14,7 +14,9 @@
  * Before including this file, define:
  *   FP_NULL(ctx), FP_BOOL(ctx, b), FP_NUMBER(ctx, ptr, len), FP_STRING(ctx, ptr, len),
  *   FP_KEY(ctx, ptr, len), FP_START_MAP(ctx), FP_END_MAP(ctx), FP_START_ARRAY(ctx), FP_END_ARRAY(ctx)
- * with ptr a const unsigned char * (const char * for FP_NUMBER) and len an unsigned int.
+ * Optional fast hooks:
+ *   FP_INT(ctx, val), FP_DOUBLE(ctx, d), FP_STRING_ASCII(ctx, ptr, len),
+ *   FP_EMPTY_MAP(ctx), FP_EMPTY_ARRAY(ctx)
  */
 #ifndef __YAJL_FAST_PARSE_H__
 #define __YAJL_FAST_PARSE_H__
@@ -28,29 +30,107 @@
 #include "yajl_strtod.h"
 #endif
 
+#if defined(__aarch64__) || defined(_M_ARM64)
+#  define YAJL_FP_NEON 1
+#  include <arm_neon.h>
+#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#  define YAJL_FP_SSE2 1
+#  include <emmintrin.h>
+#endif
+
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || \
     defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)
 #  define YAJL_FP_LE 1
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#  define YAJL_FP_INLINE static inline __attribute__((always_inline))
+#  define YAJL_FP_NOINLINE static __attribute__((noinline))
+#  define YAJL_FP_LIKELY(x)   __builtin_expect(!!(x), 1)
+#  define YAJL_FP_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#elif defined(_MSC_VER)
+#  define YAJL_FP_INLINE static __forceinline
+#  define YAJL_FP_NOINLINE static __declspec(noinline)
+#  define YAJL_FP_LIKELY(x)   (x)
+#  define YAJL_FP_UNLIKELY(x) (x)
+#else
+#  define YAJL_FP_INLINE static inline
+#  define YAJL_FP_NOINLINE static
+#  define YAJL_FP_LIKELY(x)   (x)
+#  define YAJL_FP_UNLIKELY(x) (x)
+#endif
+
+#ifndef FP_STRING_ASCII
+#  define FP_STRING_ASCII(ctx, s, n) FP_STRING(ctx, s, n)
+#endif
+#ifndef FP_EMPTY_MAP
+#  define FP_EMPTY_MAP(ctx) do { FP_START_MAP(ctx); FP_END_MAP(ctx); } while (0)
+#endif
+#ifndef FP_EMPTY_ARRAY
+#  define FP_EMPTY_ARRAY(ctx) do { FP_START_ARRAY(ctx); FP_END_ARRAY(ctx); } while (0)
+#endif
+#ifndef FP_GET_DECODE_BUF
+#  define FP_GET_DECODE_BUF(ctx, fallback) (fallback)
+#endif
+
 /* Deeper nesting is left to yajl, so the container stack needs no allocation. */
 #define FP_MAX_DEPTH 4096
 
-#define FP_IS_WS(c) ((c) == ' ' || (c) == '\n' || (c) == '\r' || (c) == '\t' || (c) == '\v' || (c) == '\f')
-#define FP_IS_DIGIT(c) ((c) >= '0' && (c) <= '9')
-#define FP_IS_HEX(c) (FP_IS_DIGIT(c) || ((c) >= 'a' && (c) <= 'f') || ((c) >= 'A' && (c) <= 'F'))
+#define FP_IS_DIGIT(c) ((unsigned int)((c) - '0') < 10U)
+#define FP_IS_HEX(c) (FP_IS_DIGIT(c) || ((unsigned int)(((c) | 0x20) - 'a') < 6U))
 
-/* Skips whitespace and comments. Returns NULL where yajl would report an error, or wait for more
- * input (a comment that doesn't end). */
-static inline const unsigned char *
-yajl_fp_skip(const unsigned char * p, const unsigned char * end, int allowComments)
+/* Lookup table for whitespace: 1 for ' ', '\t', '\n', '\v', '\f', '\r'; 0 otherwise. */
+static const unsigned char yajl_fp_ws_table[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+YAJL_FP_NOINLINE const unsigned char *
+yajl_fp_skip_slow(const unsigned char * p, const unsigned char * end, int allowComments)
 {
     for (;;) {
-        while (p < end && FP_IS_WS(*p)) {
+        while (p < end && yajl_fp_ws_table[*p]) {
             p++;
+#ifdef YAJL_FP_NEON
+            while (end - p >= 16) {
+                uint8x16_t v = vld1q_u8(p);
+                uint8x16_t ne = vmvnq_u8(vceqq_u8(v, vdupq_n_u8(' ')));
+                uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(ne), 4)), 0);
+                if (mask != 0) {
+                    p += (unsigned int)(__builtin_ctzll(mask) >> 2);
+                    break;
+                }
+                p += 16;
+            }
+#elif defined(YAJL_FP_SSE2)
+            while (end - p >= 16) {
+                __m128i v = _mm_loadu_si128((const __m128i *)p);
+                int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' ')));
+                if (eq != 0xFFFF) {
+                    p += (unsigned int)__builtin_ctz((unsigned int)(~eq & 0xFFFF));
+                    break;
+                }
+                p += 16;
+            }
+#else
             while (end - p >= 8 && yajl_swar_load(p) == YAJL_SWAR_ONES * ' ') {
                 p += 8;
             }
+#endif
         }
         if (p < end && *p == '/') {
             if (!allowComments || end - p < 2) {
@@ -69,7 +149,7 @@ yajl_fp_skip(const unsigned char * p, const unsigned char * end, int allowCommen
                 }
                 p = q + 2;
             } else if (p[1] == '/') {
-                const unsigned char * q = memchr(p + 2, '\n', (size_t)(end - (p + 2)));
+                const unsigned char * q = (const unsigned char *)memchr(p + 2, '\n', (size_t)(end - (p + 2)));
                 if (!q) {
                     return NULL;
                 }
@@ -83,31 +163,176 @@ yajl_fp_skip(const unsigned char * p, const unsigned char * end, int allowCommen
     }
 }
 
-/* Scans a string body, p just past the opening quote. Returns the closing quote, or NULL. */
-static inline const unsigned char *
-yajl_fp_string(const unsigned char * p, const unsigned char * end, int checkUTF8, int * hasEscapes)
+/* Skips whitespace and comments with fast paths for compact JSON, single spaces, and indented lines. */
+YAJL_FP_INLINE const unsigned char *
+yajl_fp_skip(const unsigned char * p, const unsigned char * end, int allowComments)
 {
+    if (YAJL_FP_LIKELY(p < end)) {
+        unsigned char c = *p;
+        if (YAJL_FP_LIKELY(c > ' ')) {
+            if (YAJL_FP_LIKELY(c != '/')) {
+                return p;
+            }
+            return yajl_fp_skip_slow(p, end, allowComments);
+        }
+        if (c == ' ') {
+            p++;
+            if (YAJL_FP_LIKELY(p < end && *p > ' ' && *p != '/')) {
+                return p;
+            }
+        } else if (c == '\n') {
+            p++;
+#ifdef YAJL_FP_NEON
+            if (YAJL_FP_LIKELY(end - p >= 16)) {
+                uint8x16_t v = vld1q_u8(p);
+                uint8x16_t ne = vmvnq_u8(vceqq_u8(v, vdupq_n_u8(' ')));
+                uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(ne), 4)), 0);
+                if (YAJL_FP_LIKELY(mask != 0)) {
+                    p += (unsigned int)(__builtin_ctzll(mask) >> 2);
+                    if (YAJL_FP_LIKELY(*p > ' ' && *p != '/')) {
+                        return p;
+                    }
+                }
+            }
+#elif defined(YAJL_FP_SSE2)
+            if (YAJL_FP_LIKELY(end - p >= 16)) {
+                __m128i v = _mm_loadu_si128((const __m128i *)p);
+                int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' ')));
+                if (YAJL_FP_LIKELY(eq != 0xFFFF)) {
+                    p += (unsigned int)__builtin_ctz((unsigned int)(~eq & 0xFFFF));
+                    if (YAJL_FP_LIKELY(*p > ' ' && *p != '/')) {
+                        return p;
+                    }
+                }
+            }
+#endif
+        }
+        return yajl_fp_skip_slow(p, end, allowComments);
+    }
+    return p;
+}
+
+/* Scans a string body, p just past the opening quote. Returns the closing quote, or NULL.
+ * Records the first backslash in *firstBs (NULL if no escapes) and sets *isAscii to 0 if any
+ * byte >= 0x80 or any escape is seen. */
+YAJL_FP_INLINE const unsigned char *
+yajl_fp_string(const unsigned char * p, const unsigned char * end, const int checkUTF8,
+               const unsigned char ** firstBs, int * isAscii)
+{
+    *firstBs = NULL;
+    *isAscii = checkUTF8 ? 1 : 0;
+
     for (;;) {
         unsigned char c;
 
+#ifdef YAJL_FP_NEON
+        if (checkUTF8) {
+            const int8x16_t v_low  = vdupq_n_s8(0x20);
+            const uint8x16_t v_quot = vdupq_n_u8('"');
+            const uint8x16_t v_bslh = vdupq_n_u8('\\');
+            while (end - p >= 16) {
+                uint8x16_t v = vld1q_u8(p);
+                /* Signed < 0x20 catches both 0x00..0x1f and 0x80..0xff in one op. */
+                uint8x16_t any = vorrq_u8(vorrq_u8(vcltq_s8(vreinterpretq_s8_u8(v), v_low),
+                                                   vceqq_u8(v, v_quot)),
+                                          vceqq_u8(v, v_bslh));
+                uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(any), 4)), 0);
+                if (mask != 0) {
+                    p += (unsigned int)(__builtin_ctzll(mask) >> 2);
+                    goto handle_byte;
+                }
+                p += 16;
+            }
+        } else {
+            const uint8x16_t v_low  = vdupq_n_u8(0x20);
+            const uint8x16_t v_quot = vdupq_n_u8('"');
+            const uint8x16_t v_bslh = vdupq_n_u8('\\');
+            while (end - p >= 16) {
+                uint8x16_t v = vld1q_u8(p);
+                uint8x16_t any = vorrq_u8(vorrq_u8(vcltq_u8(v, v_low), vceqq_u8(v, v_quot)),
+                                          vceqq_u8(v, v_bslh));
+                uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(any), 4)), 0);
+                if (mask != 0) {
+                    p += (unsigned int)(__builtin_ctzll(mask) >> 2);
+                    goto handle_byte;
+                }
+                p += 16;
+            }
+        }
+#elif defined(YAJL_FP_SSE2)
+        if (checkUTF8) {
+            const __m128i v_low  = _mm_set1_epi8(0x20);
+            const __m128i v_quot = _mm_set1_epi8('"');
+            const __m128i v_bslh = _mm_set1_epi8('\\');
+            while (end - p >= 16) {
+                __m128i v = _mm_loadu_si128((const __m128i *)p);
+                __m128i any = _mm_or_si128(_mm_or_si128(_mm_cmplt_epi8(v, v_low),
+                                                        _mm_cmpeq_epi8(v, v_quot)),
+                                           _mm_cmpeq_epi8(v, v_bslh));
+                int mask = _mm_movemask_epi8(any);
+                if (mask != 0) {
+                    p += (unsigned int)__builtin_ctz((unsigned int)mask);
+                    goto handle_byte;
+                }
+                p += 16;
+            }
+        } else {
+            const __m128i v_zero = _mm_setzero_si128();
+            const __m128i v_e0   = _mm_set1_epi8((char)0xe0);
+            const __m128i v_quot = _mm_set1_epi8('"');
+            const __m128i v_bslh = _mm_set1_epi8('\\');
+            while (end - p >= 16) {
+                __m128i v = _mm_loadu_si128((const __m128i *)p);
+                __m128i c1 = _mm_cmpeq_epi8(_mm_and_si128(v, v_e0), v_zero);
+                __m128i any = _mm_or_si128(_mm_or_si128(c1, _mm_cmpeq_epi8(v, v_quot)),
+                                           _mm_cmpeq_epi8(v, v_bslh));
+                int mask = _mm_movemask_epi8(any);
+                if (mask != 0) {
+                    p += (unsigned int)__builtin_ctz((unsigned int)mask);
+                    goto handle_byte;
+                }
+                p += 16;
+            }
+        }
+#endif
+
+        /* 8-byte SWAR for tails and non-SIMD targets. */
         if (checkUTF8) {
             while (end - p >= 8) {
                 uint64_t v = yajl_swar_load(p);
-                if (yajl_swar_json_special(v) | (v & YAJL_SWAR_HIGHS)) break;
+                uint64_t m = yajl_swar_json_special(v) | (v & YAJL_SWAR_HIGHS);
+                if (m != 0) {
+#if defined(YAJL_FP_LE) && (defined(__GNUC__) || defined(__clang__))
+                    p += (unsigned int)(__builtin_ctzll(m) >> 3);
+#endif
+                    break;
+                }
                 p += 8;
             }
         } else {
-            while (end - p >= 8 && !yajl_swar_json_special(yajl_swar_load(p))) {
+            while (end - p >= 8) {
+                uint64_t m = yajl_swar_json_special(yajl_swar_load(p));
+                if (m != 0) {
+#if defined(YAJL_FP_LE) && (defined(__GNUC__) || defined(__clang__))
+                    p += (unsigned int)(__builtin_ctzll(m) >> 3);
+#endif
+                    break;
+                }
                 p += 8;
             }
         }
-        if (p >= end) {
+
+      handle_byte:
+        if (YAJL_FP_UNLIKELY(p >= end)) {
             return NULL;
         }
         c = *p;
-        if (c == '"') {
+        if (YAJL_FP_LIKELY(c == '"')) {
             return p;
         } else if (c == '\\') {
+            if (!*firstBs) {
+                *firstBs = p;
+            }
             if (end - p < 2) {
                 return NULL;
             }
@@ -122,34 +347,196 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, int checkUTF8
             } else {
                 return NULL;
             }
-            *hasEscapes = 1;
+            *isAscii = 0;
         } else if (c < 0x20) {
             return NULL;
         } else if (c >= 0x80 && checkUTF8) {
-            long n;
-            if ((c >> 5) == 0x6) n = 2;
-            else if ((c >> 4) == 0x0e) n = 3;
-            else if ((c >> 3) == 0x1e) n = 4;
-            else return NULL;
-            if (end - p < n || (p[1] >> 6) != 0x2 ||
-                (n > 2 && (p[2] >> 6) != 0x2) || (n > 3 && (p[3] >> 6) != 0x2)) {
-                return NULL;
-            }
-            p += n;
+            /* Consume consecutive multibyte UTF-8 chars tightly without restarting SIMD per char. */
+            *isAscii = 0;
+            do {
+                long n;
+                if ((c >> 5) == 0x6) n = 2;
+                else if ((c >> 4) == 0x0e) n = 3;
+                else if ((c >> 3) == 0x1e) n = 4;
+                else return NULL;
+                if (end - p < n || (p[1] >> 6) != 0x2 ||
+                    (n > 2 && (p[2] >> 6) != 0x2) || (n > 3 && (p[3] >> 6) != 0x2)) {
+                    return NULL;
+                }
+                p += n;
+                if (p >= end) return NULL;
+                c = *p;
+            } while (c >= 0x80);
+            if (c == '"') return p;
+            if (c == '\\' || c < 0x20) goto handle_byte;
+            p++;
         } else {
             p++;
         }
     }
 }
 
+static inline unsigned int yajl_fp_hex4(const unsigned char *h)
+{
+    unsigned int val = 0, i;
+    for (i = 0; i < 4; i++) {
+        unsigned char c = h[i];
+        if (c >= 'A') c = (unsigned char)((c & ~0x20) - 7);
+        val = (val << 4) | (unsigned int)(c - '0');
+    }
+    return val;
+}
+
+/* Fast string unescaper matching yajl_string_decode byte-for-byte.
+ * Copies the unescaped prefix [s, firstBs) in one shot, then fuses SIMD scan-and-copy for '\\'
+ * from firstBs onward without calling libc memchr/memcpy per escape. */
+YAJL_FP_NOINLINE int
+yajl_fp_decode_and_emit(void * ctx, const unsigned char * s, const unsigned char * e,
+                        const unsigned char * firstBs, yajl_buf decodeBuf, int isKey)
+{
+    /* +16 slack bytes for 16-byte SIMD stores inside the fused scan-and-copy loop. */
+    unsigned char stackBuf[1024 + 16];
+    size_t slen = (size_t)(e - s);
+    unsigned char * out;
+    unsigned char * dst;
+    const unsigned char * p;
+
+    if (slen > 1024) {
+        yajl_buf db = FP_GET_DECODE_BUF(ctx, decodeBuf);
+        if (!db) {
+            return 0;
+        }
+        yajl_buf_clear(db);
+        yajl_string_decode(db, s, (unsigned int)slen);
+        if (yajl_buf_err(db)) {
+            return 0;
+        }
+        if (isKey) {
+            FP_KEY(ctx, yajl_buf_data(db), yajl_buf_len(db));
+        } else {
+            FP_STRING(ctx, yajl_buf_data(db), yajl_buf_len(db));
+        }
+        return 1;
+    }
+
+    out = stackBuf;
+    dst = out;
+    /* Prefix [s, firstBs) has zero escapes: copy directly. */
+    if (firstBs > s) {
+        size_t pre = (size_t)(firstBs - s);
+        memcpy(dst, s, pre);
+        dst += pre;
+    }
+    p = firstBs;
+
+    for (;;) {
+        if (p < e && *p == '\\') {
+          decode_escape:
+            p++;
+            switch (*p++) {
+                case '"':  *dst++ = '"';  break;
+                case '\\': *dst++ = '\\'; break;
+                case '/':  *dst++ = '/';  break;
+                case 'b':  *dst++ = '\b'; break;
+                case 'f':  *dst++ = '\f'; break;
+                case 'n':  *dst++ = '\n'; break;
+                case 'r':  *dst++ = '\r'; break;
+                case 't':  *dst++ = '\t'; break;
+                case 'u': {
+                    unsigned int cp = yajl_fp_hex4(p);
+                    p += 4;
+                    if ((cp & 0xFC00U) == 0xD800U) {
+                        if (e - p >= 6 && p[0] == '\\' && p[1] == 'u') {
+                            unsigned int sur = yajl_fp_hex4(p + 2);
+                            cp = (((cp & 0x3FU) << 10) |
+                                  ((((cp >> 6) & 0xFU) + 1U) << 16) |
+                                  (sur & 0x3FFU));
+                            p += 6;
+                        } else {
+                            *dst++ = '?';
+                            break;
+                        }
+                    }
+                    if (cp < 0x80U) {
+                        *dst++ = (unsigned char)cp;
+                    } else if (cp < 0x800U) {
+                        *dst++ = (unsigned char)((cp >> 6) | 0xC0U);
+                        *dst++ = (unsigned char)((cp & 0x3FU) | 0x80U);
+                    } else if (cp < 0x10000U) {
+                        *dst++ = (unsigned char)((cp >> 12) | 0xE0U);
+                        *dst++ = (unsigned char)(((cp >> 6) & 0x3FU) | 0x80U);
+                        *dst++ = (unsigned char)((cp & 0x3FU) | 0x80U);
+                    } else if (cp < 0x200000U) {
+                        *dst++ = (unsigned char)((cp >> 18) | 0xF0U);
+                        *dst++ = (unsigned char)(((cp >> 12) & 0x3FU) | 0x80U);
+                        *dst++ = (unsigned char)(((cp >> 6) & 0x3FU) | 0x80U);
+                        *dst++ = (unsigned char)((cp & 0x3FU) | 0x80U);
+                    } else {
+                        *dst++ = '?';
+                    }
+                    break;
+                }
+                default:
+                    return 0;
+            }
+        }
+#ifdef YAJL_FP_NEON
+        while (e - p >= 16) {
+            uint8x16_t v = vld1q_u8(p);
+            uint8x16_t eq = vceqq_u8(v, vdupq_n_u8('\\'));
+            uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(eq), 4)), 0);
+            vst1q_u8(dst, v);
+            if (mask != 0) {
+                unsigned int pos = (unsigned int)(__builtin_ctzll(mask) >> 2);
+                p += pos;
+                dst += pos;
+                goto decode_escape;
+            }
+            p += 16;
+            dst += 16;
+        }
+#elif defined(YAJL_FP_SSE2)
+        while (e - p >= 16) {
+            __m128i v = _mm_loadu_si128((const __m128i *)p);
+            int mask = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('\\')));
+            _mm_storeu_si128((__m128i *)dst, v);
+            if (mask != 0) {
+                unsigned int pos = (unsigned int)__builtin_ctz((unsigned int)mask);
+                p += pos;
+                dst += pos;
+                goto decode_escape;
+            }
+            p += 16;
+            dst += 16;
+        }
+#endif
+        while (p < e) {
+            unsigned char c = *p;
+            if (c == '\\') {
+                goto decode_escape;
+            }
+            *dst++ = c;
+            p++;
+        }
+        break;
+    }
+
+    if (isKey) {
+        FP_KEY(ctx, out, (unsigned int)(dst - out));
+    } else {
+        FP_STRING(ctx, out, (unsigned int)(dst - out));
+    }
+    return 1;
+}
+
 #ifdef YAJL_FP_LE
-static inline int yajl_fp_is_8digits(uint64_t v)
+YAJL_FP_INLINE int yajl_fp_is_8digits(uint64_t v)
 {
     return ((v & UINT64_C(0xF0F0F0F0F0F0F0F0)) == UINT64_C(0x3030303030303030)) &&
            (((v + UINT64_C(0x0606060606060606)) & UINT64_C(0xF0F0F0F0F0F0F0F0)) == UINT64_C(0x3030303030303030));
 }
 
-static inline uint32_t yajl_fp_parse_8digits(uint64_t v)
+YAJL_FP_INLINE uint32_t yajl_fp_parse_8digits(uint64_t v)
 {
     uint64_t mask = UINT64_C(0x000000FF000000FF);
     uint64_t mul1 = UINT64_C(0x000F424000000064);
@@ -162,7 +549,7 @@ static inline uint32_t yajl_fp_parse_8digits(uint64_t v)
 
 /* Scans and parses a number in one pass by yajl's grammar. Emits FP_INT / FP_DOUBLE when
  * available and exact, otherwise FP_NUMBER. Returns the byte after the number, or NULL on error. */
-static inline const unsigned char *
+YAJL_FP_INLINE const unsigned char *
 yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
 {
     const unsigned char * start = p;
@@ -170,37 +557,28 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
     uint64_t mant = 0;
     int64_t exp10 = 0;
 
-    if (p < end && *p == '-') {
+    if (*p == '-') {
         neg = 1;
         p++;
+        if (YAJL_FP_UNLIKELY(p >= end)) return NULL;
     }
-    if (p >= end) return NULL;
 
     if (*p == '0') {
         p++;
-    } else if (*p >= '1' && *p <= '9') {
-        mant = (uint64_t)(*p - '0');
-        digits = 1;
-        p++;
-#ifdef YAJL_FP_LE
-        while (end - p >= 8 && digits <= 11) {
-            uint64_t w = yajl_swar_load(p);
-            if (!yajl_fp_is_8digits(w)) break;
-            mant = mant * UINT64_C(100000000) + yajl_fp_parse_8digits(w);
-            digits += 8;
-            p += 8;
+    } else if ((unsigned int)(*p - '1') < 9U) {
+        const unsigned char * int_start = p;
+        const unsigned char * limit = (end - p > 19) ? (p + 19) : end;
+        mant = (uint64_t)(*p++ - '0');
+        while (p < limit && FP_IS_DIGIT(*p)) {
+            mant = mant * 10ULL + (uint64_t)(*p++ - '0');
         }
-#endif
-        while (p < end && FP_IS_DIGIT(*p)) {
-            unsigned int d = (unsigned int)(*p - '0');
-            if (digits < 19) {
-                mant = mant * 10ULL + d;
-                digits++;
-            } else {
-                if (d != 0) truncated = 1;
+        digits = (int)(p - int_start);
+        if (YAJL_FP_UNLIKELY(p < end && FP_IS_DIGIT(*p))) {
+            do {
+                if (*p != '0') truncated = 1;
                 exp10++;
-            }
-            p++;
+                p++;
+            } while (p < end && FP_IS_DIGIT(*p));
         }
     } else {
         return NULL;
@@ -224,30 +602,39 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
             }
         }
 #ifdef YAJL_FP_LE
-        while (end - p >= 8 && digits <= 11 && digits > 0) {
+        if (end - p >= 8 && digits <= 11 && digits > 0) {
             uint64_t w = yajl_swar_load(p);
-            if (!yajl_fp_is_8digits(w)) break;
-            mant = mant * UINT64_C(100000000) + yajl_fp_parse_8digits(w);
-            digits += 8;
-            exp10 -= 8;
-            p += 8;
+            if (yajl_fp_is_8digits(w)) {
+                mant = mant * UINT64_C(100000000) + yajl_fp_parse_8digits(w);
+                digits += 8;
+                exp10 -= 8;
+                p += 8;
+            }
         }
 #endif
-        while (p < end && FP_IS_DIGIT(*p)) {
-            unsigned int d = (unsigned int)(*p - '0');
-            if (digits < 19) {
-                mant = mant * 10ULL + d;
-                digits++;
-                exp10--;
-            } else {
-                if (d != 0) truncated = 1;
+        {
+            const unsigned char * rem_start = p;
+            int room = 19 - digits;
+            const unsigned char * limit = (end - p > room) ? (p + room) : end;
+            while (p < limit && FP_IS_DIGIT(*p)) {
+                mant = mant * 10ULL + (uint64_t)(*p++ - '0');
             }
-            p++;
+            {
+                int got = (int)(p - rem_start);
+                digits += got;
+                exp10 -= got;
+            }
+            if (YAJL_FP_UNLIKELY(p < end && FP_IS_DIGIT(*p))) {
+                do {
+                    if (*p != '0') truncated = 1;
+                    p++;
+                } while (p < end && FP_IS_DIGIT(*p));
+            }
         }
-        if (p == frac_start) return NULL;
+        if (YAJL_FP_UNLIKELY(p == frac_start)) return NULL;
     }
 
-    if (p < end && (*p == 'e' || *p == 'E')) {
+    if (YAJL_FP_UNLIKELY(p < end && (*p == 'e' || *p == 'E'))) {
         int exp_neg = 0;
         int64_t e = 0;
         isFloat = 1;
@@ -270,15 +657,15 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
     }
 
 #ifdef FP_INT
-    if (!isFloat && digits <= 18 && !truncated) {
+    if (!isFloat && YAJL_FP_LIKELY(digits <= 18 && !truncated)) {
         FP_INT(ctx, neg ? -(long long)mant : (long long)mant);
         return p;
     }
 #endif
 #ifdef FP_DOUBLE
-    if (isFloat && !truncated) {
+    if (isFloat && YAJL_FP_LIKELY(!truncated)) {
         double d;
-        if (yajl_eisel_lemire(mant, exp10, neg, &d)) {
+        if (YAJL_FP_LIKELY(yajl_eisel_lemire(mant, exp10, neg, &d))) {
             FP_DOUBLE(ctx, d);
             return p;
         }
@@ -288,92 +675,82 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
     return p;
 }
 
-/* Reports a scanned string (s to e, without quotes) through HOOK, decoding escapes into decodeBuf.
- * Gives up if the buffer fails. */
-#define FP_EMIT_STRING(HOOK, s, e, hasEscapes)                                          \
-    do {                                                                                \
-        if (hasEscapes) {                                                               \
-            yajl_buf_clear(decodeBuf);                                                  \
-            yajl_string_decode(decodeBuf, (s), (unsigned int)((e) - (s)));              \
-            if (yajl_buf_err(decodeBuf)) return 0;                                      \
-            HOOK(ctx, yajl_buf_data(decodeBuf), yajl_buf_len(decodeBuf));               \
-        } else {                                                                        \
-            HOOK(ctx, (s), (unsigned int)((e) - (s)));                                  \
-        }                                                                               \
-    } while (0)
-
 #define FP_LITERAL(word, n)                                                             \
     (end - p >= (n) && memcmp(p, (word), (n)) == 0)
 
-/* Returns 1 if the text was one complete value and every event for it was reported, else 0. */
-static int
-yajl_fast_parse(void * ctx, const unsigned char * p, const unsigned char * end,
-                int allowComments, int checkUTF8, yajl_buf decodeBuf)
+/* Compiled twice with constant checkUTF8 so the common UTF-8 checking path has no dead SIMD code. */
+YAJL_FP_INLINE int
+yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * end,
+                     int allowComments, const int checkUTF8, yajl_buf decodeBuf)
 {
     uint64_t isMap[FP_MAX_DEPTH / 64];
     long depth = 0;
     const unsigned char * s;
-    int hasEscapes;
+    const unsigned char * firstBs;
+    int isAscii;
 
   value:
     p = yajl_fp_skip(p, end, allowComments);
-    if (!p || p >= end) return 0;
+    if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
     switch (*p) {
         case '{':
-            if (depth >= FP_MAX_DEPTH) return 0;
+            p = yajl_fp_skip(p + 1, end, allowComments);
+            if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
+            if (*p == '}') {
+                p++;
+                FP_EMPTY_MAP(ctx);
+                goto after_value;
+            }
+            if (YAJL_FP_UNLIKELY(depth >= FP_MAX_DEPTH)) return 0;
             isMap[depth / 64] |= (uint64_t)1 << (depth % 64);
             depth++;
             FP_START_MAP(ctx);
-            p = yajl_fp_skip(p + 1, end, allowComments);
-            if (!p || p >= end) return 0;
-            if (*p == '}') {
-                p++;
-                depth--;
-                FP_END_MAP(ctx);
-                goto after_value;
-            }
             goto key;
         case '[':
-            if (depth >= FP_MAX_DEPTH) return 0;
+            p = yajl_fp_skip(p + 1, end, allowComments);
+            if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
+            if (*p == ']') {
+                p++;
+                FP_EMPTY_ARRAY(ctx);
+                goto after_value;
+            }
+            if (YAJL_FP_UNLIKELY(depth >= FP_MAX_DEPTH)) return 0;
             isMap[depth / 64] &= ~((uint64_t)1 << (depth % 64));
             depth++;
             FP_START_ARRAY(ctx);
-            p = yajl_fp_skip(p + 1, end, allowComments);
-            if (!p || p >= end) return 0;
-            if (*p == ']') {
-                p++;
-                depth--;
-                FP_END_ARRAY(ctx);
-                goto after_value;
-            }
             goto value;
         case '"':
             s = p + 1;
-            hasEscapes = 0;
-            p = yajl_fp_string(s, end, checkUTF8, &hasEscapes);
-            if (!p) return 0;
-            FP_EMIT_STRING(FP_STRING, s, p, hasEscapes);
+            p = yajl_fp_string(s, end, checkUTF8, &firstBs, &isAscii);
+            if (YAJL_FP_UNLIKELY(!p)) return 0;
+            if (YAJL_FP_UNLIKELY(firstBs != NULL)) {
+                if (!yajl_fp_decode_and_emit(ctx, s, p, firstBs, decodeBuf, 0)) return 0;
+            } else if (isAscii) {
+                FP_STRING_ASCII(ctx, s, (unsigned int)(p - s));
+            } else {
+                FP_STRING(ctx, s, (unsigned int)(p - s));
+            }
             p++;
             goto after_value;
         case 't':
-            if (!FP_LITERAL("true", 4)) return 0;
+            if (YAJL_FP_UNLIKELY(!FP_LITERAL("true", 4))) return 0;
             p += 4;
             FP_BOOL(ctx, 1);
             goto after_value;
         case 'f':
-            if (!FP_LITERAL("false", 5)) return 0;
+            if (YAJL_FP_UNLIKELY(!FP_LITERAL("false", 5))) return 0;
             p += 5;
             FP_BOOL(ctx, 0);
             goto after_value;
         case 'n':
-            if (!FP_LITERAL("null", 4)) return 0;
+            if (YAJL_FP_UNLIKELY(!FP_LITERAL("null", 4))) return 0;
             p += 4;
             FP_NULL(ctx);
             goto after_value;
         case '-': case '0': case '1': case '2': case '3': case '4':
         case '5': case '6': case '7': case '8': case '9':
             p = yajl_fp_number(ctx, p, end);
-            if (!p) return 0;
+            if (YAJL_FP_UNLIKELY(!p)) return 0;
             goto after_value;
         default:
             return 0;
@@ -381,28 +758,31 @@ yajl_fast_parse(void * ctx, const unsigned char * p, const unsigned char * end,
 
   key:
     /* p is at a non-space byte in an open object, where a key must be. */
-    if (*p != '"') return 0;
+    if (YAJL_FP_UNLIKELY(*p != '"')) return 0;
     s = p + 1;
-    hasEscapes = 0;
-    p = yajl_fp_string(s, end, checkUTF8, &hasEscapes);
-    if (!p) return 0;
-    FP_EMIT_STRING(FP_KEY, s, p, hasEscapes);
+    p = yajl_fp_string(s, end, checkUTF8, &firstBs, &isAscii);
+    if (YAJL_FP_UNLIKELY(!p)) return 0;
+    if (YAJL_FP_UNLIKELY(firstBs != NULL)) {
+        if (!yajl_fp_decode_and_emit(ctx, s, p, firstBs, decodeBuf, 1)) return 0;
+    } else {
+        FP_KEY(ctx, s, (unsigned int)(p - s));
+    }
     p = yajl_fp_skip(p + 1, end, allowComments);
-    if (!p || p >= end || *p != ':') return 0;
+    if (YAJL_FP_UNLIKELY(!p || p >= end || *p != ':')) return 0;
     p++;
     goto value;
 
   after_value:
-    if (depth == 0) {
+    if (YAJL_FP_UNLIKELY(depth == 0)) {
         p = yajl_fp_skip(p, end, allowComments);
         return p == end;
     }
     p = yajl_fp_skip(p, end, allowComments);
-    if (!p || p >= end) return 0;
+    if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
     if (isMap[(depth - 1) / 64] & ((uint64_t)1 << ((depth - 1) % 64))) {
         if (*p == ',') {
             p = yajl_fp_skip(p + 1, end, allowComments);
-            if (!p || p >= end) return 0;
+            if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
             goto key;
         }
         if (*p == '}') {
@@ -424,6 +804,31 @@ yajl_fast_parse(void * ctx, const unsigned char * p, const unsigned char * end,
         goto after_value;
     }
     return 0;
+}
+
+YAJL_FP_NOINLINE int
+yajl_fast_parse_utf8(void * ctx, const unsigned char * p, const unsigned char * end,
+                     int allowComments, yajl_buf decodeBuf)
+{
+    return yajl_fast_parse_impl(ctx, p, end, allowComments, 1, decodeBuf);
+}
+
+YAJL_FP_NOINLINE int
+yajl_fast_parse_raw(void * ctx, const unsigned char * p, const unsigned char * end,
+                    int allowComments, yajl_buf decodeBuf)
+{
+    return yajl_fast_parse_impl(ctx, p, end, allowComments, 0, decodeBuf);
+}
+
+/* Returns 1 if the text was one complete value and every event for it was reported, else 0. */
+static int
+yajl_fast_parse(void * ctx, const unsigned char * p, const unsigned char * end,
+                int allowComments, int checkUTF8, yajl_buf decodeBuf)
+{
+    if (YAJL_FP_LIKELY(checkUTF8)) {
+        return yajl_fast_parse_utf8(ctx, p, end, allowComments, decodeBuf);
+    }
+    return yajl_fast_parse_raw(ctx, p, end, allowComments, decodeBuf);
 }
 
 #endif

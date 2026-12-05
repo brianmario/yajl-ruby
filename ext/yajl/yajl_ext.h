@@ -36,7 +36,7 @@ static rb_encoding *utf8Encoding;
 static VALUE cStandardError, cParseError, cEncodeError, mYajl, cParser, cProjector, cEncoder;
 static ID intern_io_read, intern_call, intern_keys, intern_to_s,
             intern_to_json, intern_has_key, intern_to_sym, intern_as_json,
-            intern_write, intern_new, intern_encode;
+            intern_write, intern_new, intern_encode, intern_parse;
 static ID sym_allow_comments, sym_check_utf8, sym_pretty, sym_indent, sym_terminator, sym_symbolize_keys, sym_symbolize_names, sym_html_safe, sym_entities;
 
 static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;
@@ -95,6 +95,7 @@ typedef struct {
     int allowComments;
     int checkUTF8;
     int used;                      /* Set once any input has been given to this parser */
+    int noKeyCache;                /* Suppresses heap keyCache allocation on tiny stack parses */
     yajl_buf decodeBuf;            /* For unescaping strings in the one-shot parser, made when first needed */
     yajl_handle parser;
 } yajl_parser_wrapper;
@@ -109,6 +110,7 @@ typedef struct {
 } yajl_encoder_wrapper;
 
 static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE self);
+static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass);
 static VALUE rb_yajl_parser_init(int argc, VALUE * argv, VALUE self);
 static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self);
 static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk);

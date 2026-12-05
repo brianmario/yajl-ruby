@@ -14,7 +14,8 @@ require 'yajl/yajl'
 module Yajl
 
   # For compatibility, has the same signature of Yajl::Parser.parse
-  def self.load(str_or_io, options={}, read_bufsize=nil, &block)
+  def self.load(str_or_io, options=nil, read_bufsize=nil, &block)
+    return Parser.parse(str_or_io, &block) if options.nil? && read_bufsize.nil?
     Parser.parse(str_or_io, options, read_bufsize, &block)
   end
 
@@ -32,18 +33,7 @@ module Yajl
   end
 
   class Parser
-    # A helper method for parse-and-forget use-cases
-    #
-    # +io+ is the stream to parse JSON from
-    #
-    # The +options+ hash allows you to set two parsing options - :allow_comments and :check_utf8
-    #
-    # :allow_comments accepts a boolean will enable/disable checks for in-line comments in the JSON stream
-    #
-    # :check_utf8 accepts a boolean will enable/disable UTF8 validation for the JSON stream
-    def self.parse(str_or_io, options={}, read_bufsize=nil, &block)
-      new(options).parse(str_or_io, read_bufsize, &block)
-    end
+    # Yajl::Parser.parse is implemented in C (ext/yajl/yajl_ext.c).
   end
 
   class Encoder
