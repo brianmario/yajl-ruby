@@ -86,6 +86,7 @@ typedef struct {
     long depth;
     long framesCapa;
     rb_encoding *internalEncoding; /* Encoding.default_internal when the current parse started */
+    VALUE *keyCache;               /* Recent interned hash keys, by a hash of their bytes. Marked by the GC. */
     int objectsFound;
     int symbolizeKeys;
     yajl_handle parser;

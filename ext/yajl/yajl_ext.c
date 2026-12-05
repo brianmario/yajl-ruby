@@ -29,6 +29,10 @@
 #include "api/yajl_common.h"
 #include "assert.h"
 
+/* Slots in the parser's hash key cache (a power of 2), and the longest key it holds. */
+#define KEY_CACHE_SIZE 512
+#define KEY_CACHE_MAX_LEN 48
+
 #define YAJL_RB_TO_JSON                                   \
  VALUE rb_encoder, cls, json;                             \
  rb_scan_args(argc, argv, "01", &rb_encoder);             \
@@ -361,6 +365,7 @@ void yajl_parser_wrapper_free(void * wrapper) {
         yajl_free(w->parser);
         xfree(w->values);
         xfree(w->frames);
+        xfree(w->keyCache);
         xfree(w);
     }
 }
@@ -371,6 +376,13 @@ void yajl_parser_wrapper_mark(void * wrapper) {
         long i;
         for (i = 0; i < w->valuesLen; i++) {
             rb_gc_mark(w->values[i]);
+        }
+        if (w->keyCache) {
+            for (i = 0; i < KEY_CACHE_SIZE; i++) {
+                if (w->keyCache[i]) {
+                    rb_gc_mark(w->keyCache[i]);
+                }
+            }
         }
         rb_gc_mark(w->parse_complete_callback);
     }
@@ -464,6 +476,34 @@ static int yajl_found_string(void * ctx, const unsigned char * stringVal, unsign
     return 1;
 }
 
+#ifdef HAVE_RB_ENC_INTERNED_STR
+/* Hash keys repeat, and interning one means hashing it and probing the VM's string table. A small
+ * direct-mapped cache of the keys this parser has interned saves most of that. A miss, or a
+ * collision, just interns the key as before. */
+static VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
+    unsigned int h = 2166136261u, i;
+    VALUE * slot, key;
+
+    if (len > KEY_CACHE_MAX_LEN) {
+        return rb_enc_interned_str(ptr, len, utf8Encoding);
+    }
+    if (RB_UNLIKELY(!wrapper->keyCache)) {
+        wrapper->keyCache = ZALLOC_N(VALUE, KEY_CACHE_SIZE);
+    }
+    for (i = 0; i < len; i++) {
+        h = (h ^ (unsigned char)ptr[i]) * 16777619u;
+    }
+    slot = &wrapper->keyCache[h & (KEY_CACHE_SIZE - 1)];
+    key = *slot;
+    if (key && (unsigned long)RSTRING_LEN(key) == len && memcmp(RSTRING_PTR(key), ptr, len) == 0) {
+        return key;
+    }
+    key = rb_enc_interned_str(ptr, len, utf8Encoding);
+    *slot = key;
+    return key;
+}
+#endif
+
 static int yajl_found_hash_key(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
     yajl_parser_wrapper * wrapper = RTYPEDDATA_DATA((VALUE)ctx);
     VALUE keyStr;
@@ -474,7 +514,7 @@ static int yajl_found_hash_key(void * ctx, const unsigned char * stringVal, unsi
     } else if (!wrapper->internalEncoding) {
         /* The hash would freeze and intern the key anyway. */
 #ifdef HAVE_RB_ENC_INTERNED_STR
-        keyStr = rb_enc_interned_str((const char *)stringVal, stringLen, utf8Encoding);
+        keyStr = yajl_cached_key(wrapper, (const char *)stringVal, stringLen);
 #else
         keyStr = rb_enc_str_new((const char *)stringVal, stringLen, utf8Encoding);
 #endif
@@ -558,6 +598,7 @@ static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE klass) {
     wrapper->frames = NULL;
     wrapper->depth = wrapper->framesCapa = 0;
     wrapper->internalEncoding = NULL;
+    wrapper->keyCache = NULL;
     wrapper->objectsFound = 0;
     wrapper->symbolizeKeys = symbolizeKeys;
     wrapper->parse_complete_callback = Qnil;
