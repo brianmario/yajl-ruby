@@ -55,7 +55,7 @@ struct yajl_gen_t
     unsigned int depth;
     unsigned int pretty;
     const char * indentString;
-    yajl_gen_state state[YAJL_MAX_DEPTH];
+    unsigned char state[YAJL_MAX_DEPTH]; /* yajl_gen_state values, a byte each */
     yajl_print_t print;
     void * ctx; /* yajl_buf */
     /* memory allocation routines */

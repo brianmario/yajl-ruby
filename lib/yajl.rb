@@ -66,6 +66,9 @@ module Yajl
     #
     # If a block is passed, it will be used as (and work the same as) the +on_progress+ callback
     def self.encode(obj, *args, &block)
+      # The common case, without the argument sorting below: the same call it would make.
+      return new({}).encode(obj, nil, &block) if args.empty?
+
       # TODO: this code smells, any ideas?
       args.flatten!
       options = {}

@@ -374,7 +374,9 @@ void yajl_encode_part(void * wrapper, VALUE obj, VALUE io) {
 void yajl_parser_wrapper_free(void * wrapper) {
     yajl_parser_wrapper * w = wrapper;
     if (w) {
-        yajl_free(w->parser);
+        if (w->parser) {
+            yajl_free(w->parser);
+        }
         xfree(w->values);
         xfree(w->frames);
         xfree(w->keyCache);
@@ -563,6 +565,15 @@ static int yajl_found_end_array(void * ctx) {
 }
 
 
+/* The parser's yajl handle, made on first use. Its callbacks get the parser object as ctx. */
+static yajl_handle yajl_parser_handle(VALUE self, yajl_parser_wrapper * wrapper) {
+    if (!wrapper->parser) {
+        yajl_parser_config cfg = {wrapper->allowComments, wrapper->checkUTF8};
+        wrapper->parser = yajl_alloc(&callbacks, &cfg, &rb_alloc_funcs, (void *)self);
+    }
+    return wrapper->parser;
+}
+
 /* The one-shot parser reports to the same callbacks as yajl does. */
 #define FP_NULL(ctx) yajl_found_null(ctx)
 #define FP_BOOL(ctx, b) yajl_found_boolean(ctx, b)
@@ -626,7 +637,6 @@ static int yajl_try_fast_parse(VALUE self, yajl_parser_wrapper * wrapper, VALUE 
  */
 static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE klass) {
     yajl_parser_wrapper * wrapper;
-    yajl_parser_config cfg;
     VALUE opts, obj;
     int allowComments = 1, checkUTF8 = 1, symbolizeKeys = 0;
 
@@ -644,10 +654,9 @@ static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE klass) {
             symbolizeKeys = 1;
         }
     }
-    cfg = (yajl_parser_config){allowComments, checkUTF8};
-
     obj = TypedData_Make_Struct(klass, yajl_parser_wrapper, &yajl_parser_wrapper_type, wrapper);
-    wrapper->parser = yajl_alloc(&callbacks, &cfg, &rb_alloc_funcs, (void *)obj);
+    /* Made by yajl_parser_handle when first needed: the one-shot parser doesn't use it. */
+    wrapper->parser = NULL;
     wrapper->values = NULL;
     wrapper->valuesLen = wrapper->valuesCapa = 0;
     wrapper->frames = NULL;
@@ -732,7 +741,7 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
         wrapper->used = 1;
         cptr = RSTRING_PTR(input);
         len = (unsigned int)RSTRING_LEN(input);
-        yajl_parse_chunk((const unsigned char*)cptr, len, wrapper->parser);
+        yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(self, wrapper));
     } else if (rb_respond_to(input, intern_io_read)) {
         VALUE parsed = rb_str_new(0, FIX2LONG(rbufsize));
         wrapper->used = 1;
@@ -743,14 +752,14 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
             if (len == 0) {
                 break;
             }
-            yajl_parse_chunk((const unsigned char*)cptr, len, wrapper->parser);
+            yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(self, wrapper));
         }
     } else {
         rb_raise(cParseError, "input must be a string or IO");
     }
 
     /* parse any remaining buffered data */
-    yajl_parse_complete(wrapper->parser);
+    yajl_parse_complete(yajl_parser_handle(self, wrapper));
 
     if (wrapper->parse_complete_callback != Qnil) {
         return Qnil;
@@ -787,7 +796,7 @@ static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk) {
         wrapper->internalEncoding = rb_default_internal_encoding();
         wrapper->used = 1;
         len = (unsigned int)RSTRING_LEN(chunk);
-        yajl_parse_chunk((const unsigned char*)cptr, len, wrapper->parser);
+        yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(self, wrapper));
     } else {
         rb_raise(cParseError, "The on_parse_complete callback isn't setup, parsing useless.");
     }
