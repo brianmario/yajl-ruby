@@ -106,10 +106,21 @@ struct yajl_lexer_t {
     yajl_alloc_funcs * alloc;
 };
 
+/* The lexer is compiled twice. With useBuf, readChar first drains the lex buffer, which holds the
+ * start of a token that began in an earlier chunk. Without it, readChar reads the text directly,
+ * which is the usual case and the fast one. yajl_lex_lex picks the version by bufInUse. */
 #define readChar(lxr, txt, off)                      \
-    (((lxr)->bufInUse && yajl_buf_len((lxr)->buf) && lxr->bufOff < yajl_buf_len((lxr)->buf)) ? \
+    ((useBuf && (lxr)->bufInUse && yajl_buf_len((lxr)->buf) && lxr->bufOff < yajl_buf_len((lxr)->buf)) ? \
      (*((const unsigned char *) yajl_buf_data((lxr)->buf) + ((lxr)->bufOff)++)) : \
      ((txt)[(*(off))++]))
+
+#if defined(__GNUC__) || defined(__clang__)
+#define YAJL_LEX_INLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define YAJL_LEX_INLINE static __forceinline
+#else
+#define YAJL_LEX_INLINE static inline
+#endif
 
 #define unreadChar(lxr, off) ((*(off) > 0) ? (*(off))-- : ((lxr)->bufOff--))
 
@@ -201,6 +212,30 @@ static const char charLookupTable[256] =
        0      , 0      , 0      , 0      , 0      , 0      , 0      , 0
 };
 
+/* For yajl_lex_string's fast scan: STR_STOP marks bytes the scan must stop at ('"', backslash and
+ * control chars), STR_HIGH the bytes that start or continue a multibyte UTF-8 char. */
+#define STR_STOP 1
+#define STR_HIGH 2
+static const unsigned char stringScanTable[256] =
+{
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+};
+
 /** process a variable length utf8 encoded codepoint.
  *
  *  returns:
@@ -214,10 +249,10 @@ static const char charLookupTable[256] =
  *  invalid utf8 */
 #define UTF8_CHECK_EOF if (*offset >= jsonTextLen) { return yajl_tok_eof; }
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_utf8_char(yajl_lexer lexer, const unsigned char * jsonText,
                    unsigned int jsonTextLen, unsigned int * offset,
-                   unsigned char curChar)
+                   unsigned char curChar, const int useBuf)
 {
     if (curChar <= 0x7f) {
         /* single byte */
@@ -270,15 +305,23 @@ if (*offset >= jsonTextLen) { \
    goto finish_string_lex; \
 }
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
-                unsigned int jsonTextLen, unsigned int * offset)
+                unsigned int jsonTextLen, unsigned int * offset, const int useBuf)
 {
     yajl_tok tok = yajl_tok_error;
     int hasEscapes = 0;
+    const unsigned char stopMask = lexer->validateUTF8 ? (STR_STOP | STR_HIGH) : STR_STOP;
 
     for (;;) {
 		unsigned char curChar;
+
+        /* Skip plain bytes, which the checks below would all accept. */
+        if (!useBuf) {
+            while (*offset < jsonTextLen && !(stringScanTable[jsonText[*offset]] & stopMask)) {
+                (*offset)++;
+            }
+        }
 
 		STR_CHECK_EOF;
 
@@ -327,7 +370,7 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
         /* when in validate UTF8 mode we need to do some extra work */
         else if (lexer->validateUTF8) {
             yajl_tok t = yajl_lex_utf8_char(lexer, jsonText, jsonTextLen,
-                                            offset, curChar);
+                                            offset, curChar, useBuf);
             
             if (t == yajl_tok_eof) {
                 tok = yajl_tok_eof;
@@ -351,9 +394,9 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
 
 #define RETURN_IF_EOF if (*offset >= jsonTextLen) return yajl_tok_eof;
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_number(yajl_lexer lexer, const unsigned char * jsonText,
-                unsigned int jsonTextLen, unsigned int * offset)
+                unsigned int jsonTextLen, unsigned int * offset, const int useBuf)
 {
     /** XXX: numbers are the only entities in json that we must lex
      *       _beyond_ in order to know that they are complete.  There
@@ -438,9 +481,9 @@ yajl_lex_number(yajl_lexer lexer, const unsigned char * jsonText,
     return tok;
 }
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_comment(yajl_lexer lexer, const unsigned char * jsonText,
-                 unsigned int jsonTextLen, unsigned int * offset)
+                 unsigned int jsonTextLen, unsigned int * offset, const int useBuf)
 {
     unsigned char c;
 
@@ -479,10 +522,11 @@ yajl_lex_comment(yajl_lexer lexer, const unsigned char * jsonText,
     return tok;
 }
 
-yajl_tok
-yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
-             unsigned int jsonTextLen, unsigned int * offset,
-             const unsigned char ** outBuf, unsigned int * outLen)
+YAJL_LEX_INLINE yajl_tok
+yajl_lex_lex_impl(yajl_lexer lexer, const unsigned char * jsonText,
+                  unsigned int jsonTextLen, unsigned int * offset,
+                  const unsigned char ** outBuf, unsigned int * outLen,
+                  const int useBuf)
 {
     yajl_tok tok = yajl_tok_error;
     unsigned char c;
@@ -493,6 +537,18 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
 
     for (;;) {
         assert(*offset <= jsonTextLen);
+
+        /* Skip a run of whitespace, as the switch below would one byte at a time. */
+        if (!useBuf) {
+            while (*offset < jsonTextLen) {
+                unsigned char ws = jsonText[*offset];
+                if (ws != ' ' && ws != '\n' && ws != '\r' && ws != '\t' && ws != '\v' && ws != '\f') {
+                    break;
+                }
+                (*offset)++;
+                startOffset++;
+            }
+        }
 
         if (*offset >= jsonTextLen) {
             tok = yajl_tok_eof;
@@ -579,7 +635,7 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
             }
             case '"': {
                 tok = yajl_lex_string(lexer, (const unsigned char *) jsonText,
-                                      jsonTextLen, offset);
+                                      jsonTextLen, offset, useBuf);
                 goto lexed;
             }
             case '-':
@@ -588,7 +644,7 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
                 /* integer parsing wants to start from the beginning */
                 unreadChar(lexer, offset);
                 tok = yajl_lex_number(lexer, (const unsigned char *) jsonText,
-                                      jsonTextLen, offset);
+                                      jsonTextLen, offset, useBuf);
                 goto lexed;
             }
             case '/':
@@ -607,7 +663,7 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
                  *   '*' or '/') (tok_error)
                  * - eof hit. (tok_eof) */
                 tok = yajl_lex_comment(lexer, (const unsigned char *) jsonText,
-                                       jsonTextLen, offset);
+                                       jsonTextLen, offset, useBuf);
                 if (tok == yajl_tok_comment) {
                     /* "error" is silly, but that's the initial
                      * state of tok.  guilty until proven innocent. */  
@@ -673,6 +729,24 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
     }
 #endif
 
+    return tok;
+}
+
+yajl_tok
+yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
+             unsigned int jsonTextLen, unsigned int * offset,
+             const unsigned char ** outBuf, unsigned int * outLen)
+{
+    /* A local offset, so the compiler can keep it in a register. */
+    unsigned int off = *offset;
+    yajl_tok tok;
+
+    if (lexer->bufInUse) {
+        tok = yajl_lex_lex_impl(lexer, jsonText, jsonTextLen, &off, outBuf, outLen, 1);
+    } else {
+        tok = yajl_lex_lex_impl(lexer, jsonText, jsonTextLen, &off, outBuf, outLen, 0);
+    }
+    *offset = off;
     return tok;
 }
 
