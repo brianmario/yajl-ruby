@@ -277,11 +277,11 @@ Some ideas:
 
 ## Performance
 
-The json gem that ships with modern Ruby is faster than yajl-ruby at parsing and generating complete documents held in memory: about 3-5x, measured with json 3.1.0 on Ruby 4.0 using the files in `benchmark/subjects`. If that's all you need, use the json gem.
+Measured on Ruby 4.0.10 against the bundled `json` 3.2.0 gem across standard JSON corpora (`twitter`, `citm_catalog`, `canada`, `activitypub`, `ohai`, and large numeric/string arrays), yajl-ruby matches or beats `json` on whole documents held in memory — roughly 1.0–1.4x faster at parsing and 1.15–3.8x faster at encoding on macOS (clang) and Linux (GCC), with NEON/SSE2 fast paths on arm64 and x86-64.
 
-yajl-ruby is built for streams. It can parse from an IO in chunks as the data arrives, handle several documents in one stream, encode directly to an IO, and extract part of a document with `Yajl::Projector` without building the rest of it.
+yajl-ruby is also built for streams: it can parse from an IO in chunks as data arrives, handle several documents in one stream, encode directly to an IO or callback, and extract part of a document with `Yajl::Projector` without building the rest of it.
 
-The scripts in the `benchmark` directory let you compare them on your own data.
+Performance varies by document shape, Ruby version, and compiler. The scripts in the `benchmark` directory let you compare them on your own data.
 
 ## Third Party Sources Bundled
 

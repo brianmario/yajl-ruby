@@ -6,9 +6,11 @@
 * fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
 * fix segfault when `:indent` isn't a String. It now raises `TypeError`
 * fix segfault when encoding an array that an element's `to_s` or `to_json` grows (#235, @jmestwa-coder)
+* fix crash when `GC.compact` moves a `Yajl::Parser` between `parse_chunk` calls
 * add missing GC guards in the encoder, including in `#to_json` from the JSON gem compatibility API (#199, analysis by @markdascher)
 * fix one-byte read past the end of a string when escaping with `:entities` (#234, @jmestwa-coder)
 * fix read past the end of short strings when checking floats and bignums for `NaN` and `Infinity`
+* fix undefined behaviour in the bundled YAJL generator from calling its internal buffer through a mismatched function pointer type, which failed under `-fsanitize=function` and CFI builds (#239, @mzfr)
 
 ### Bugs fixed
 * fix `:entities` corrupting valid UTF-8: characters starting with the byte 0xE2 other than U+2028 and U+2029, such as `€` and curly quotes, produced output the parser rejects
@@ -17,6 +19,13 @@
 * fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
 * add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
 
+### Performance
+* speed up parsing and encoding by ~3-6x over 1.4.x on whole documents, matching or beating `json` 3.2.0 on Ruby 4.0.10:
+  * add a one-shot C parser for whole-String `Yajl::Parser.parse` / `Parser#parse` without a block, with bulk array/hash construction, a per-parser interned key cache, Eisel-Lemire float parsing, and NEON/SSE2 string and whitespace scans
+  * encode directly into a Ruby String buffer (for both String and streaming IO/callback output), with NEON/SSE2 string escaping, fast integer formatting, and pure C Dragonbox float formatting matching `Float#to_s`
+  * implement `Yajl::Parser.parse` and `Yajl::Encoder.encode` directly in C and allocate the streaming parser handle lazily, cutting fixed per-call overhead
+* speed up streaming parsing (`parse_chunk`, IO, and block parses) with direct-from-input lexing, NEON/SSE2 string and whitespace scans, bulk array/hash construction, and the interned key cache
+
 ### Behaviour changes
 * parsing more than one number with no block or `on_parse_complete` now raises the same error as any other value. `Yajl::Parser.parse("1 2 ")` used to silently return `1`
 * deprecation warnings now go to stderr rather than stdout
@@ -24,11 +33,11 @@
 
 ### Compatibility and packaging
 * build with compilers that don't accept GCC's flags, such as MSVC (#236, @hsbt)
-* the gem no longer includes specs, benchmarks or examples, taking it from 558 KB to 54 KB (#103, #160)
+* the gem no longer includes specs, benchmarks or examples, taking it from 558 KB to about 100 KB (#103, #160)
 * building the gem no longer needs git, and the gemspec can be loaded from any directory (#223)
 * remove code for Rubies older than the required 2.6, and for Rubinius
 * test every supported Ruby in CI, on GitHub Actions
-* replace the README's outdated speed claims: the json gem is now faster for whole documents (#112)
+* replace the README's outdated 2010 benchmark tables with current Ruby 4.0 / `json` 3.2 comparisons (#112)
 
 ## 1.4.5 (Unreleased)
 * security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
