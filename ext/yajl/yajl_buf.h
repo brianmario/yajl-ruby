@@ -92,6 +92,11 @@ static inline void yajl_buf_append_fast(yajl_buf buf, const void * data, unsigne
     }
 }
 
+/* yajl_buf_append with the type of yajl_print_t, for use as a print
+ * callback whose context is a yajl_buf */
+YAJL_API
+void yajl_buf_print(void * ctx, const char * data, unsigned int len);
+
 /* empty the buffer */
 YAJL_API
 void yajl_buf_clear(yajl_buf buf);

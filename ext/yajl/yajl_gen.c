@@ -124,7 +124,7 @@ yajl_gen_alloc2(const yajl_print_t callback,
         g->print = callback;
         g->ctx = ctx;
     } else {
-        g->print = (yajl_print_t)&yajl_buf_append;
+        g->print = &yajl_buf_print;
         g->ctx = yajl_buf_alloc(&(g->alloc));
     }
 
@@ -134,14 +134,14 @@ yajl_gen_alloc2(const yajl_print_t callback,
 void
 yajl_gen_free(yajl_gen g)
 {
-    if (g->print == (yajl_print_t)&yajl_buf_append) yajl_buf_free((yajl_buf)g->ctx);
+    if (g->print == &yajl_buf_print) yajl_buf_free((yajl_buf)g->ctx);
     YA_FREE(&(g->alloc), g);
 }
 
 /* Appends to the generator's own buffer inline, or calls the print callback it was given. */
 #define PRINT(g, str, len)                                                    \
     do {                                                                      \
-        if ((g)->print == (yajl_print_t)&yajl_buf_append) {                   \
+        if ((g)->print == &yajl_buf_print) {                                  \
             yajl_buf_append_fast((yajl_buf)(g)->ctx, (str), (len));           \
         } else {                                                              \
             (g)->print((g)->ctx, (str), (len));                               \
@@ -302,7 +302,7 @@ yajl_gen_string(yajl_gen g, const unsigned char * str,
 {
     ENSURE_VALID_STATE; INSERT_SEP; INSERT_WHITESPACE;
     PRINT(g, "\"", 1);
-    if (g->print == (yajl_print_t)&yajl_buf_append) {
+    if (g->print == &yajl_buf_print) {
         yajl_string_encode((yajl_buf)g->ctx, str, len, g->htmlSafe);
     } else {
         yajl_string_encode2(g->print, g->ctx, str, len, g->htmlSafe);
@@ -391,7 +391,7 @@ yajl_gen_status
 yajl_gen_get_buf(yajl_gen g, const unsigned char ** buf,
                  unsigned int * len)
 {
-    if (g->print != (yajl_print_t)&yajl_buf_append) return yajl_gen_no_buf;
+    if (g->print != &yajl_buf_print) return yajl_gen_no_buf;
     yajl_buf_state buf_err = yajl_buf_err((yajl_buf)g->ctx);
     if (buf_err) {
         return yajl_gen_alloc_error;
@@ -404,5 +404,5 @@ yajl_gen_get_buf(yajl_gen g, const unsigned char ** buf,
 void
 yajl_gen_clear(yajl_gen g)
 {
-    if (g->print == (yajl_print_t)&yajl_buf_append) yajl_buf_clear((yajl_buf)g->ctx);
+    if (g->print == &yajl_buf_print) yajl_buf_clear((yajl_buf)g->ctx);
 }
