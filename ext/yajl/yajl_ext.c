@@ -366,6 +366,9 @@ void yajl_parser_wrapper_free(void * wrapper) {
         xfree(w->values);
         xfree(w->frames);
         xfree(w->keyCache);
+        if (w->decodeBuf) {
+            yajl_buf_free(w->decodeBuf);
+        }
         xfree(w);
     }
 }
@@ -548,6 +551,46 @@ static int yajl_found_end_array(void * ctx) {
 }
 
 
+/* The one-shot parser reports to the same callbacks as yajl does. */
+#define FP_NULL(ctx) yajl_found_null(ctx)
+#define FP_BOOL(ctx, b) yajl_found_boolean(ctx, b)
+#define FP_NUMBER(ctx, s, n) yajl_found_number(ctx, s, n)
+#define FP_STRING(ctx, s, n) yajl_found_string(ctx, s, n)
+#define FP_KEY(ctx, s, n) yajl_found_hash_key(ctx, s, n)
+#define FP_START_MAP(ctx) yajl_found_start_hash(ctx)
+#define FP_END_MAP(ctx) yajl_found_end_hash(ctx)
+#define FP_START_ARRAY(ctx) yajl_found_start_array(ctx)
+#define FP_END_ARRAY(ctx) yajl_found_end_array(ctx)
+#include "yajl_fast_parse.h"
+
+/* Parses a whole String in one go, for #parse with no block or callback on a parser that hasn't
+ * been given input before. Returns 1 and sets *result if it could; returns 0, with the parser as it
+ * was, for the caller to parse the String with yajl, which reports any error as it always has. */
+static int yajl_try_fast_parse(VALUE self, yajl_parser_wrapper * wrapper, VALUE input, VALUE * result) {
+    const unsigned char * ptr = (const unsigned char *)RSTRING_PTR(input);
+    long len = RSTRING_LEN(input);
+    int ok;
+
+    if ((unsigned long)len > UINT_MAX) {
+        return 0;
+    }
+    if (!wrapper->decodeBuf) {
+        wrapper->decodeBuf = yajl_buf_alloc(&rb_alloc_funcs);
+    }
+    ok = yajl_fast_parse((void *)self, ptr, ptr + len, wrapper->allowComments, wrapper->checkUTF8,
+                         wrapper->decodeBuf);
+    RB_GC_GUARD(input);
+    if (ok && wrapper->depth == 0) {
+        *result = yajl_take_result(wrapper);
+        return 1;
+    }
+    /* A fresh parser starts with all of these at zero. */
+    wrapper->valuesLen = 0;
+    wrapper->depth = 0;
+    wrapper->objectsFound = 0;
+    return 0;
+}
+
 /* Ruby Interface */
 
 /*
@@ -599,6 +642,10 @@ static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE klass) {
     wrapper->depth = wrapper->framesCapa = 0;
     wrapper->internalEncoding = NULL;
     wrapper->keyCache = NULL;
+    wrapper->allowComments = allowComments;
+    wrapper->checkUTF8 = checkUTF8;
+    wrapper->used = 0;
+    wrapper->decodeBuf = NULL;
     wrapper->objectsFound = 0;
     wrapper->symbolizeKeys = symbolizeKeys;
     wrapper->parse_complete_callback = Qnil;
@@ -663,11 +710,20 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
     wrapper->internalEncoding = rb_default_internal_encoding();
 
     if (TYPE(input) == T_STRING) {
+        if (wrapper->parse_complete_callback == Qnil && !wrapper->used) {
+            VALUE result;
+            wrapper->used = 1;
+            if (yajl_try_fast_parse(self, wrapper, input, &result)) {
+                return result;
+            }
+        }
+        wrapper->used = 1;
         cptr = RSTRING_PTR(input);
         len = (unsigned int)RSTRING_LEN(input);
         yajl_parse_chunk((const unsigned char*)cptr, len, wrapper->parser);
     } else if (rb_respond_to(input, intern_io_read)) {
         VALUE parsed = rb_str_new(0, FIX2LONG(rbufsize));
+        wrapper->used = 1;
         while (rb_funcall(input, intern_io_read, 2, rbufsize, parsed) != Qnil) {
             cptr = RSTRING_PTR(parsed);
             len = (unsigned int)RSTRING_LEN(parsed);
@@ -717,6 +773,7 @@ static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk) {
     if (wrapper->parse_complete_callback != Qnil) {
         const char * cptr = RSTRING_PTR(chunk);
         wrapper->internalEncoding = rb_default_internal_encoding();
+        wrapper->used = 1;
         len = (unsigned int)RSTRING_LEN(chunk);
         yajl_parse_chunk((const unsigned char*)cptr, len, wrapper->parser);
     } else {

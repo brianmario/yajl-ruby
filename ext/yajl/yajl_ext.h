@@ -23,6 +23,7 @@
 
 #include "api/yajl_parse.h"
 #include "api/yajl_gen.h"
+#include "yajl_buf.h"
 
 #include <ruby.h>
 
@@ -89,6 +90,10 @@ typedef struct {
     VALUE *keyCache;               /* Recent interned hash keys, by a hash of their bytes. Marked by the GC. */
     int objectsFound;
     int symbolizeKeys;
+    int allowComments;
+    int checkUTF8;
+    int used;                      /* Set once any input has been given to this parser */
+    yajl_buf decodeBuf;            /* For unescaping strings in the one-shot parser, made when first needed */
     yajl_handle parser;
 } yajl_parser_wrapper;
 
