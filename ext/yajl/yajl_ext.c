@@ -1801,7 +1801,7 @@ static VALUE rb_yajl_encoder_enable_json_gem_ext(VALUE klass) {
 
 
 /* Ruby Extension initializer */
-void Init_yajl() {
+void Init_yajl(void) {
     mYajl = rb_define_module("Yajl");
 
     rb_define_const(mYajl, "MAX_DEPTH", INT2NUM(YAJL_MAX_DEPTH));
