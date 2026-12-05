@@ -92,7 +92,7 @@ static void yajl_complete_value(yajl_parser_wrapper * wrapper, VALUE val) {
 }
 
 static inline void yajl_push_value(void * ctx, VALUE val) {
-    yajl_parser_wrapper * wrapper = RTYPEDDATA_DATA((VALUE)ctx);
+    yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
     if (wrapper->depth == 0) {
         yajl_complete_value(wrapper, val);
     } else {
@@ -101,7 +101,7 @@ static inline void yajl_push_value(void * ctx, VALUE val) {
 }
 
 static void yajl_open_container(void * ctx, int isHash) {
-    yajl_parser_wrapper * wrapper = RTYPEDDATA_DATA((VALUE)ctx);
+    yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
     if (RB_UNLIKELY(wrapper->depth == wrapper->framesCapa)) {
         long capa = wrapper->framesCapa ? wrapper->framesCapa * 2 : 32;
         REALLOC_N(wrapper->frames, yajl_builder_frame, capa);
@@ -138,7 +138,7 @@ static VALUE yajl_build_container(yajl_parser_wrapper * wrapper, const yajl_buil
 }
 
 static void yajl_close_container(void * ctx) {
-    yajl_parser_wrapper * wrapper = RTYPEDDATA_DATA((VALUE)ctx);
+    yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
     const yajl_builder_frame * frame;
     VALUE container;
 
@@ -484,7 +484,7 @@ static int yajl_found_number(void * ctx, const char * numberVal, unsigned int nu
 }
 
 static int yajl_found_string(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
-    yajl_parser_wrapper * wrapper = RTYPEDDATA_DATA((VALUE)ctx);
+    yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
     VALUE str = rb_enc_str_new((const char *)stringVal, stringLen, utf8Encoding);
     if (wrapper->internalEncoding) {
       str = rb_str_export_to_enc(str, wrapper->internalEncoding);
@@ -522,7 +522,7 @@ static VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char * ptr, un
 #endif
 
 static int yajl_found_hash_key(void * ctx, const unsigned char * stringVal, unsigned int stringLen) {
-    yajl_parser_wrapper * wrapper = RTYPEDDATA_DATA((VALUE)ctx);
+    yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
     VALUE keyStr;
 
     if (wrapper->symbolizeKeys) {
@@ -565,11 +565,12 @@ static int yajl_found_end_array(void * ctx) {
 }
 
 
-/* The parser's yajl handle, made on first use. Its callbacks get the parser object as ctx. */
-static yajl_handle yajl_parser_handle(VALUE self, yajl_parser_wrapper * wrapper) {
+/* The parser's yajl handle, made on first use. Its callbacks get the wrapper as ctx, not the parser
+ * object: the handle keeps ctx between parse_chunk calls, and GC compaction can move the object. */
+static yajl_handle yajl_parser_handle(yajl_parser_wrapper * wrapper) {
     if (!wrapper->parser) {
         yajl_parser_config cfg = {wrapper->allowComments, wrapper->checkUTF8};
-        wrapper->parser = yajl_alloc(&callbacks, &cfg, &rb_alloc_funcs, (void *)self);
+        wrapper->parser = yajl_alloc(&callbacks, &cfg, &rb_alloc_funcs, (void *)wrapper);
     }
     return wrapper->parser;
 }
@@ -589,7 +590,7 @@ static yajl_handle yajl_parser_handle(VALUE self, yajl_parser_wrapper * wrapper)
 /* Parses a whole String in one go, for #parse with no block or callback on a parser that hasn't
  * been given input before. Returns 1 and sets *result if it could; returns 0, with the parser as it
  * was, for the caller to parse the String with yajl, which reports any error as it always has. */
-static int yajl_try_fast_parse(VALUE self, yajl_parser_wrapper * wrapper, VALUE input, VALUE * result) {
+static int yajl_try_fast_parse(yajl_parser_wrapper * wrapper, VALUE input, VALUE * result) {
     const unsigned char * ptr = (const unsigned char *)RSTRING_PTR(input);
     long len = RSTRING_LEN(input);
     int ok;
@@ -600,7 +601,7 @@ static int yajl_try_fast_parse(VALUE self, yajl_parser_wrapper * wrapper, VALUE 
     if (!wrapper->decodeBuf) {
         wrapper->decodeBuf = yajl_buf_alloc(&rb_alloc_funcs);
     }
-    ok = yajl_fast_parse((void *)self, ptr, ptr + len, wrapper->allowComments, wrapper->checkUTF8,
+    ok = yajl_fast_parse((void *)wrapper, ptr, ptr + len, wrapper->allowComments, wrapper->checkUTF8,
                          wrapper->decodeBuf);
     RB_GC_GUARD(input);
     if (ok && wrapper->depth == 0) {
@@ -734,14 +735,14 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
         if (wrapper->parse_complete_callback == Qnil && !wrapper->used) {
             VALUE result;
             wrapper->used = 1;
-            if (yajl_try_fast_parse(self, wrapper, input, &result)) {
+            if (yajl_try_fast_parse(wrapper, input, &result)) {
                 return result;
             }
         }
         wrapper->used = 1;
         cptr = RSTRING_PTR(input);
         len = (unsigned int)RSTRING_LEN(input);
-        yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(self, wrapper));
+        yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
     } else if (rb_respond_to(input, intern_io_read)) {
         VALUE parsed = rb_str_new(0, FIX2LONG(rbufsize));
         wrapper->used = 1;
@@ -752,14 +753,14 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
             if (len == 0) {
                 break;
             }
-            yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(self, wrapper));
+            yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
         }
     } else {
         rb_raise(cParseError, "input must be a string or IO");
     }
 
     /* parse any remaining buffered data */
-    yajl_parse_complete(yajl_parser_handle(self, wrapper));
+    yajl_parse_complete(yajl_parser_handle(wrapper));
 
     if (wrapper->parse_complete_callback != Qnil) {
         return Qnil;
@@ -796,7 +797,7 @@ static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk) {
         wrapper->internalEncoding = rb_default_internal_encoding();
         wrapper->used = 1;
         len = (unsigned int)RSTRING_LEN(chunk);
-        yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(self, wrapper));
+        yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
     } else {
         rb_raise(cParseError, "The on_parse_complete callback isn't setup, parsing useless.");
     }

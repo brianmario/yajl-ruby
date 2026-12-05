@@ -93,4 +93,29 @@ describe "Chunked parser" do
       @parser.parse(json)
     }.to raise_error(Yajl::ParseError)
   end
+
+  it "should keep parsing after GC compaction moves the parser between chunks" do
+    skip "no GC.compact on this Ruby" unless GC.respond_to?(:compact)
+    results = []
+    # Held only by another object, so that compaction is free to move it.
+    holder = Object.new
+    holder.instance_variable_set(:@parser, Yajl::Parser.new)
+    holder.instance_variable_get(:@parser).on_parse_complete = lambda { |obj| results << obj }
+    holder.instance_variable_get(:@parser) << '[{"abc": 123},'
+    begin
+      if GC.respond_to?(:verify_compaction_references)
+        begin
+          GC.verify_compaction_references(expand_heap: true, toward: :empty)
+        rescue ArgumentError
+          GC.verify_compaction_references(toward: :empty)
+        end
+      else
+        GC.compact
+      end
+    rescue NotImplementedError
+      skip "GC compaction isn't supported on this platform"
+    end
+    holder.instance_variable_get(:@parser) << '{"def": 456}]'
+    expect(results).to eq([@final])
+  end
 end
