@@ -35,7 +35,8 @@ static rb_encoding *utf8Encoding;
 
 static VALUE cStandardError, cParseError, cEncodeError, mYajl, cParser, cProjector, cEncoder;
 static ID intern_io_read, intern_call, intern_keys, intern_to_s,
-            intern_to_json, intern_has_key, intern_to_sym, intern_as_json;
+            intern_to_json, intern_has_key, intern_to_sym, intern_as_json,
+            intern_write, intern_new, intern_encode;
 static ID sym_allow_comments, sym_check_utf8, sym_pretty, sym_indent, sym_terminator, sym_symbolize_keys, sym_symbolize_names, sym_html_safe, sym_entities;
 
 static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;
@@ -43,7 +44,8 @@ static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;
 #define GetParser(obj, sval) TypedData_Get_Struct(obj, yajl_parser_wrapper, &yajl_parser_wrapper_type, sval)
 #define GetEncoder(obj, sval) TypedData_Get_Struct(obj, yajl_encoder_wrapper, &yajl_encoder_wrapper_type, sval)
 
-static void yajl_encode_part(void * wrapper, VALUE obj, VALUE io);
+static VALUE yajl_encode_direct(VALUE obj, int pretty, const char *indent, size_t indent_len,
+                                int html_safe, VALUE terminator, VALUE io, VALUE on_progress, VALUE blk);
 static void yajl_parse_chunk(const unsigned char * chunk, unsigned int len, yajl_handle parser);
 
 static int yajl_found_null(void * ctx);
@@ -100,8 +102,10 @@ typedef struct {
 typedef struct {
     VALUE on_progress_callback;
     VALUE terminator;
-    yajl_gen encoder;
     unsigned char *indentString;
+    size_t indentLen;
+    int pretty;
+    int htmlSafe;
 } yajl_encoder_wrapper;
 
 static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE self);
@@ -113,6 +117,7 @@ static void yajl_parser_wrapper_free(void * wrapper);
 static void yajl_parser_wrapper_mark(void * wrapper);
 
 static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass);
+static VALUE rb_yajl_encoder_s_encode(int argc, VALUE * argv, VALUE klass);
 static VALUE rb_yajl_encoder_init(int argc, VALUE * argv, VALUE self);
 static VALUE rb_yajl_encoder_encode(int argc, VALUE * argv, VALUE self);
 static VALUE rb_yajl_encoder_set_progress_cb(VALUE self, VALUE callback);

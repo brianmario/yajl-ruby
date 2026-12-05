@@ -20,6 +20,7 @@ module Yajl
 
   # For compatibility, has the same signature of Yajl::Encoder.encode
   def self.dump(obj, *args, &block)
+    return Encoder.encode(obj, &block) if args.empty?
     Encoder.encode(obj, args, &block)
   end
 
@@ -65,22 +66,6 @@ module Yajl
     # :indent accepts a string and will be used as the indent character(s) during the pretty print process
     #
     # If a block is passed, it will be used as (and work the same as) the +on_progress+ callback
-    def self.encode(obj, *args, &block)
-      # The common case, without the argument sorting below: the same call it would make.
-      return new({}).encode(obj, nil, &block) if args.empty?
-
-      # TODO: this code smells, any ideas?
-      args.flatten!
-      options = {}
-      io = nil
-      args.each do |arg|
-        if arg.is_a?(Hash)
-          options = arg
-        elsif arg.respond_to?(:write)
-          io = arg
-        end
-      end if args.any?
-      new(options).encode(obj, io, &block)
-    end
+    # Yajl::Encoder.encode is implemented in C (ext/yajl/yajl_ext.c).
   end
 end

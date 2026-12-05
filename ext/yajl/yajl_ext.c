@@ -33,16 +33,21 @@
 #define KEY_CACHE_SIZE 512
 #define KEY_CACHE_MAX_LEN 48
 
-#define YAJL_RB_TO_JSON                                   \
- VALUE rb_encoder, cls, json;                             \
- rb_scan_args(argc, argv, "01", &rb_encoder);             \
- cls = rb_obj_class(rb_encoder);                          \
- if (rb_encoder == Qnil || cls != cEncoder) {             \
-     rb_encoder = rb_yajl_encoder_new(0, NULL, cEncoder); \
- }                                                        \
- json = rb_yajl_encoder_encode(1, &self, rb_encoder);     \
- RB_GC_GUARD(rb_encoder);                                 \
- return json;                                             \
+#define YAJL_RB_TO_JSON                                                      \
+ if (argc == 0) {                                                            \
+     return yajl_encode_direct(self, 0, "  ", 2, 0, 0, Qnil, Qnil, Qnil);    \
+ }                                                                           \
+ {                                                                           \
+     VALUE rb_encoder, cls, json;                                            \
+     rb_scan_args(argc, argv, "01", &rb_encoder);                            \
+     cls = rb_obj_class(rb_encoder);                                         \
+     if (rb_encoder == Qnil || cls != cEncoder) {                            \
+         return yajl_encode_direct(self, 0, "  ", 2, 0, 0, Qnil, Qnil, Qnil);\
+     }                                                                       \
+     json = rb_yajl_encoder_encode(1, &self, rb_encoder);                    \
+     RB_GC_GUARD(rb_encoder);                                                \
+     return json;                                                            \
+ }
 
 static void *rb_internal_malloc(void *ctx, unsigned int sz) {
   return xmalloc(sz);
@@ -170,28 +175,7 @@ static VALUE yajl_take_result(yajl_parser_wrapper * wrapper) {
     return Qnil;
 }
 
-static char *yajl_raise_encode_error_for_status(yajl_gen_status status, VALUE obj) {
-    switch (status) {
-        case yajl_gen_keys_must_be_strings:
-            rb_raise(cEncodeError, "YAJL internal error: attempted use of non-string object as key");
-        case yajl_max_depth_exceeded:
-            rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
-        case yajl_gen_in_error_state:
-            rb_raise(cEncodeError, "YAJL internal error: a generator function (yajl_gen_XXX) was called while in an error state");
-        case yajl_gen_generation_complete:
-            rb_raise(cEncodeError, "YAJL internal error: attempted to encode to an already-complete document");
-        case yajl_gen_invalid_number:
-            rb_raise(cEncodeError, "Invalid number: cannot encode Infinity, -Infinity, or NaN");
-        case yajl_gen_no_buf:
-            rb_raise(cEncodeError, "YAJL internal error: yajl_gen_get_buf was called, but a print callback was specified, so no internal buffer is available");
-        case yajl_gen_alloc_error:
-            rb_raise(cEncodeError, "YAJL internal error: failed to allocate memory");
-        default:
-            // fixme: why wasn't this already here??
-            rb_raise(cEncodeError, "Encountered unknown YAJL status %d during JSON generation", status);
-            return NULL;
-    }
-}
+#include "yajl_fast_encode.h"
 
 static void yajl_encoder_wrapper_free(void * wrapper) {
     yajl_encoder_wrapper * w = wrapper;
@@ -199,7 +183,6 @@ static void yajl_encoder_wrapper_free(void * wrapper) {
         if (w->indentString) {
           xfree(w->indentString);
         }
-        yajl_gen_free(w->encoder);
         xfree(w);
     }
 }
@@ -220,154 +203,50 @@ static const rb_data_type_t yajl_encoder_wrapper_type = {
     }
 };
 
-static VALUE yajl_key_to_string(VALUE obj) {
-    switch (TYPE(obj)) {
-        case T_STRING:
-            return obj;
-        case T_SYMBOL:
-            return rb_sym2str(obj);
-        default:
-            return rb_funcall(obj, intern_to_s, 0);
+/* Matches yajl_gen_alloc2's whitespace-only indent check (stopping at the first NUL). */
+static int yajl_valid_indent(const char *indent) {
+    for (; *indent; indent++) {
+        if (*indent != '\n' && *indent != '\v' && *indent != '\f' &&
+            *indent != '\t' && *indent != '\r' && *indent != ' ') {
+            return 0;
+        }
     }
+    return 1;
 }
 
-void yajl_encode_part(void * wrapper, VALUE obj, VALUE io);
-struct yajl_encode_hash_iter {
-    void *w;
-    VALUE io;
-};
+static VALUE yajl_encode_direct(VALUE obj, int pretty, const char *indent, size_t indent_len,
+                                int html_safe, VALUE terminator, VALUE io, VALUE on_progress, VALUE blk) {
+    yajl_enc_ctx ctx;
+    VALUE outBuff;
 
-static int yajl_encode_part_hash_i(VALUE key, VALUE val, VALUE iter_v) {
-    struct yajl_encode_hash_iter *iter = (struct yajl_encode_hash_iter *)iter_v;
-    /* key must be a string */
-    VALUE keyStr = yajl_key_to_string(key);
+    yajl_enc_init(&ctx, pretty, indent, indent_len, html_safe, io, on_progress);
 
-    /* the key: straight to the generator when it's a String and nothing is streaming out, as the
-     * buffer is only flushed to an IO or on_progress between values */
-    if (iter->io == Qnil && ((yajl_encoder_wrapper *)iter->w)->on_progress_callback == Qnil &&
-        RB_TYPE_P(keyStr, T_STRING)) {
-        yajl_gen_status status = yajl_gen_string(((yajl_encoder_wrapper *)iter->w)->encoder,
-                                                 (const unsigned char *)RSTRING_PTR(keyStr),
-                                                 (unsigned int)RSTRING_LEN(keyStr));
-        RB_GC_GUARD(keyStr);
-        if (status != yajl_gen_status_ok) {
-            yajl_raise_encode_error_for_status(status, keyStr);
-        }
+    if (RB_LIKELY(!pretty && html_safe == 0 && io == Qnil && on_progress == Qnil)) {
+        yajl_enc_value_fast(&ctx, obj);
     } else {
-        yajl_encode_part(iter->w, keyStr, iter->io);
+        yajl_enc_value_full(&ctx, obj);
     }
-    /* the value */
-    yajl_encode_part(iter->w, val, iter->io);
 
-    return ST_CONTINUE;
-}
+    outBuff = yajl_enc_finish_string(&ctx);
+    RB_GC_GUARD(ctx.out);
 
-#define CHECK_STATUS(call) \
-    if ((status = (call)) != yajl_gen_status_ok) { break; }
-
-void yajl_encode_part(void * wrapper, VALUE obj, VALUE io) {
-    VALUE str = Qnil, outBuff;
-    yajl_encoder_wrapper * w = wrapper;
-    yajl_gen_status status;
-    int idx = 0;
-    const unsigned char * buffer;
-    const char * cptr;
-    unsigned int len;
-
-    if (io != Qnil || w->on_progress_callback != Qnil) {
-        status = yajl_gen_get_buf(w->encoder, &buffer, &len);
-        if (status != yajl_gen_status_ok) {
-            yajl_raise_encode_error_for_status(status, obj);
+    if (io != Qnil) {
+        rb_io_write(io, outBuff);
+        if (terminator != 0 && terminator != Qnil) {
+            rb_io_write(io, terminator);
         }
-        if (len >= WRITE_BUFSIZE) {
-            outBuff = rb_str_new((const char *)buffer, len);
-            if (io != Qnil) {
-                rb_io_write(io, outBuff);
-            } else if (w->on_progress_callback != Qnil) {
-                rb_funcall(w->on_progress_callback, intern_call, 1, outBuff);
-            }
-            yajl_gen_clear(w->encoder);
+        return Qnil;
+    } else if (blk != Qnil) {
+        rb_funcall(blk, intern_call, 1, outBuff);
+        if (terminator != 0) {
+            rb_funcall(blk, intern_call, 1, terminator);
         }
-    }
-
-    switch (TYPE(obj)) {
-        case T_HASH:
-            CHECK_STATUS(yajl_gen_map_open(w->encoder));
-
-            struct yajl_encode_hash_iter iter;
-            iter.w = w;
-            iter.io = io;
-            rb_hash_foreach(obj, yajl_encode_part_hash_i, (VALUE)&iter);
-
-            CHECK_STATUS(yajl_gen_map_close(w->encoder));
-            break;
-        case T_ARRAY:
-            CHECK_STATUS(yajl_gen_array_open(w->encoder));
-
-            for(idx=0; idx<RARRAY_LEN(obj); idx++) {
-                /* Reads the array's current buffer each time, as this can run Ruby that grows it. */
-                yajl_encode_part(w, RARRAY_AREF(obj, idx), io);
-            }
-            CHECK_STATUS(yajl_gen_array_close(w->encoder));
-            break;
-        case T_NIL:
-            CHECK_STATUS(yajl_gen_null(w->encoder));
-            break;
-        case T_TRUE:
-            CHECK_STATUS(yajl_gen_bool(w->encoder, 1));
-            break;
-        case T_FALSE:
-            CHECK_STATUS(yajl_gen_bool(w->encoder, 0));
-            break;
-        case T_FIXNUM:
-            CHECK_STATUS(yajl_gen_long(w->encoder, FIX2LONG(obj)));
-            break;
-        case T_FLOAT:
-        case T_BIGNUM:
-            str = rb_funcall(obj, intern_to_s, 0);
-            cptr = RSTRING_PTR(str);
-            len = (unsigned int)RSTRING_LEN(str);
-            if (strncmp(cptr, "NaN", 3) == 0 || strncmp(cptr, "Infinity", 8) == 0 || strncmp(cptr, "-Infinity", 9) == 0) {
-                rb_raise(cEncodeError, "'%s' is an invalid number", cptr);
-            }
-            CHECK_STATUS(yajl_gen_number(w->encoder, cptr, len));
-            break;
-        case T_STRING:
-            cptr = RSTRING_PTR(obj);
-            len = (unsigned int)RSTRING_LEN(obj);
-            CHECK_STATUS(yajl_gen_string(w->encoder, (const unsigned char *)cptr, len));
-            break;
-        case T_SYMBOL:
-            str = rb_sym2str(obj);
-            cptr = RSTRING_PTR(str);
-            len = (unsigned int)RSTRING_LEN(str);
-            CHECK_STATUS(yajl_gen_string(w->encoder, (const unsigned char *)cptr, len));
-            break;
-        default:
-            if (rb_respond_to(obj, intern_to_json)) {
-                str = rb_funcall(obj, intern_to_json, 0);
-                Check_Type(str, T_STRING);
-                cptr = RSTRING_PTR(str);
-                len = (unsigned int)RSTRING_LEN(str);
-                CHECK_STATUS(yajl_gen_number(w->encoder, cptr, len));
-            } else {
-                str = rb_funcall(obj, intern_to_s, 0);
-                Check_Type(str, T_STRING);
-                cptr = RSTRING_PTR(str);
-                len = (unsigned int)RSTRING_LEN(str);
-                CHECK_STATUS(yajl_gen_string(w->encoder, (const unsigned char *)cptr, len));
-            }
-            break;
-    }
-
-    /* yajl_gen_* allocates through xmalloc, which can run the GC while it's
-     * still reading from cptr. */
-    RB_GC_GUARD(str);
-    RB_GC_GUARD(obj);
-
-    if (status != yajl_gen_status_ok) {
-        yajl_raise_encode_error_for_status(status, obj);
-        rb_raise(cEncodeError, "Encountered unknown YAJL status %d during JSON generation", status);
+        return Qnil;
+    } else {
+        if (terminator != 0 && terminator != Qnil) {
+            rb_str_concat(outBuff, terminator);
+        }
+        return outBuff;
     }
 }
 
@@ -1273,9 +1152,9 @@ static unsigned char * defaultIndentString = (unsigned char *)"  ";
  */
 static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
     yajl_encoder_wrapper * wrapper;
-    yajl_gen_config cfg;
-    VALUE opts, obj, indent;
-    unsigned char *indentString = NULL, *actualIndent = NULL;
+    VALUE opts = Qnil, obj, indent;
+    unsigned char *actualIndent = NULL;
+    size_t indentLen = 2;
     int beautify = 0, htmlSafe = 0;
 
     /* Scan off config vars */
@@ -1288,10 +1167,12 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
             if (indent != Qnil) {
                 Check_Type(indent, T_STRING);
                 indent = rb_str_export_to_enc(indent, utf8Encoding);
-                indentString = (unsigned char*)xmalloc(RSTRING_LEN(indent)+1);
-                memcpy(indentString, RSTRING_PTR(indent), RSTRING_LEN(indent));
-                indentString[RSTRING_LEN(indent)] = '\0';
-                actualIndent = indentString;
+                if (yajl_valid_indent(RSTRING_PTR(indent))) {
+                    size_t slen = strlen(RSTRING_PTR(indent));
+                    actualIndent = (unsigned char *)xmalloc(slen + 1);
+                    memcpy(actualIndent, RSTRING_PTR(indent), slen + 1);
+                    indentLen = slen;
+                }
             }
         }
 
@@ -1303,16 +1184,14 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
           htmlSafe = 2;
         }
     }
-    if (!indentString) {
-      indentString = defaultIndentString;
-    }
-    cfg = (yajl_gen_config){beautify, (const char *)indentString, htmlSafe};
 
     obj = TypedData_Make_Struct(klass, yajl_encoder_wrapper, &yajl_encoder_wrapper_type, wrapper);
     wrapper->indentString = actualIndent;
-    wrapper->encoder = yajl_gen_alloc(&cfg, &rb_alloc_funcs);
+    wrapper->indentLen = indentLen;
+    wrapper->pretty = beautify;
+    wrapper->htmlSafe = htmlSafe;
     wrapper->on_progress_callback = Qnil;
-    if (opts != Qnil && rb_funcall(opts, intern_has_key, 1, sym_terminator) == Qtrue) {
+    if (opts != Qnil && rb_hash_lookup2(opts, sym_terminator, Qundef) != Qundef) {
         wrapper->terminator = rb_hash_aref(opts, sym_terminator);
         if (TYPE(wrapper->terminator) == T_STRING) {
             wrapper->terminator = rb_str_export_to_enc(wrapper->terminator, utf8Encoding);
@@ -1322,6 +1201,94 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
     }
     rb_obj_call_init(obj, 0, 0);
     return obj;
+}
+
+static void yajl_encoder_extract_args(VALUE arg, VALUE *opts, VALUE *io) {
+    if (RB_TYPE_P(arg, T_ARRAY)) {
+        long i, n = RARRAY_LEN(arg);
+        for (i = 0; i < n; i++) {
+            yajl_encoder_extract_args(RARRAY_AREF(arg, i), opts, io);
+        }
+    } else if (rb_obj_is_kind_of(arg, rb_cHash)) {
+        *opts = arg;
+    } else if (rb_respond_to(arg, intern_write)) {
+        *io = arg;
+    }
+}
+
+static VALUE rb_yajl_encoder_s_encode(int argc, VALUE * argv, VALUE klass) {
+    VALUE obj, opts = Qnil, io = Qnil, blk = Qnil;
+    VALUE indent_str = Qnil, terminator = 0;
+    const char *indent = (const char *)defaultIndentString;
+    size_t indent_len = 2;
+    int pretty = 0, html_safe = 0;
+
+    if (RB_UNLIKELY(argc < 1)) {
+        rb_error_arity(argc, 1, UNLIMITED_ARGUMENTS);
+    }
+    obj = argv[0];
+
+    /* Fast path: Yajl::Encoder.encode(obj) with no options, IO, or block. */
+    if (RB_LIKELY(klass == cEncoder && argc == 1 && !rb_block_given_p())) {
+        return yajl_encode_direct(obj, 0, indent, indent_len, 0, 0, Qnil, Qnil, Qnil);
+    }
+
+    if (argc == 2 && RB_TYPE_P(argv[1], T_HASH)) {
+        opts = argv[1];
+    } else if (argc > 1) {
+        int i;
+        for (i = 1; i < argc; i++) {
+            yajl_encoder_extract_args(argv[i], &opts, &io);
+        }
+    }
+
+    if (RB_UNLIKELY(klass != cEncoder)) {
+        VALUE enc = opts != Qnil ? rb_funcall(klass, intern_new, 1, opts) : rb_funcall(klass, intern_new, 0);
+        VALUE call_argv[2] = { obj, io };
+        if (rb_block_given_p()) {
+            return rb_funcall_with_block(enc, intern_encode, 2, call_argv, rb_block_proc());
+        }
+        return rb_funcall(enc, intern_encode, 2, obj, io);
+    }
+
+    if (rb_block_given_p()) {
+        blk = rb_block_proc();
+    }
+
+    if (opts != Qnil) {
+        if (rb_hash_aref(opts, sym_pretty) == Qtrue) {
+            VALUE ind;
+            pretty = 1;
+            ind = rb_hash_aref(opts, sym_indent);
+            if (ind != Qnil) {
+                Check_Type(ind, T_STRING);
+                indent_str = rb_str_export_to_enc(ind, utf8Encoding);
+                if (yajl_valid_indent(RSTRING_PTR(indent_str))) {
+                    indent = RSTRING_PTR(indent_str);
+                    indent_len = strlen(indent);
+                }
+            }
+        }
+        if (rb_hash_aref(opts, sym_html_safe) == Qtrue) {
+            html_safe = 1;
+        }
+        if (rb_hash_aref(opts, sym_entities) == Qtrue) {
+            html_safe = 2;
+        }
+        if (rb_hash_lookup2(opts, sym_terminator, Qundef) != Qundef) {
+            terminator = rb_hash_aref(opts, sym_terminator);
+            if (TYPE(terminator) == T_STRING) {
+                terminator = rb_str_export_to_enc(terminator, utf8Encoding);
+            }
+        }
+    }
+
+    {
+        VALUE ret = yajl_encode_direct(obj, pretty, indent, indent_len, html_safe, terminator, io, blk, blk);
+        RB_GC_GUARD(indent_str);
+        RB_GC_GUARD(terminator);
+        return ret;
+    }
 }
 
 /*
@@ -1361,10 +1328,8 @@ static VALUE rb_yajl_encoder_init(int argc, VALUE * argv, VALUE self) {
  */
 static VALUE rb_yajl_encoder_encode(int argc, VALUE * argv, VALUE self) {
     yajl_encoder_wrapper * wrapper;
-    const unsigned char * buffer;
-    unsigned int len;
-    VALUE obj, io, blk, outBuff;
-    yajl_gen_status status;
+    VALUE obj, io, blk;
+    const char *indent;
 
     GetEncoder(self, wrapper);
 
@@ -1374,38 +1339,10 @@ static VALUE rb_yajl_encoder_encode(int argc, VALUE * argv, VALUE self) {
         wrapper->on_progress_callback = blk;
     }
 
-    /* begin encode process */
-    yajl_encode_part(wrapper, obj, io);
-
-    /* just make sure we output the remaining buffer */
-    status = yajl_gen_get_buf(wrapper->encoder, &buffer, &len);
-    if (status != yajl_gen_status_ok) {
-        yajl_raise_encode_error_for_status(status, obj);
-    }
-
-    outBuff = rb_str_new((const char *)buffer, len);
-    rb_enc_associate(outBuff, utf8Encoding);
-    yajl_gen_clear(wrapper->encoder);
-
-    if (io != Qnil) {
-        rb_io_write(io, outBuff);
-        if (wrapper->terminator != 0 && wrapper->terminator != Qnil) {
-            rb_io_write(io, wrapper->terminator);
-        }
-        return Qnil;
-    } else if (blk != Qnil) {
-        rb_funcall(blk, intern_call, 1, outBuff);
-        if (wrapper->terminator != 0) {
-            rb_funcall(blk, intern_call, 1, wrapper->terminator);
-        }
-        return Qnil;
-    } else {
-        if (wrapper->terminator != 0 && wrapper->terminator != Qnil) {
-            rb_str_concat(outBuff, wrapper->terminator);
-        }
-        return outBuff;
-    }
-    return Qnil;
+    indent = wrapper->indentString ? (const char *)wrapper->indentString : (const char *)defaultIndentString;
+    return yajl_encode_direct(obj, wrapper->pretty, indent, wrapper->indentLen,
+                              wrapper->htmlSafe, wrapper->terminator, io,
+                              wrapper->on_progress_callback, blk);
 }
 
 /*
@@ -1604,6 +1541,7 @@ void Init_yajl() {
     cEncoder = rb_define_class_under(mYajl, "Encoder", rb_cObject);
     rb_undef_alloc_func(cEncoder);
     rb_define_singleton_method(cEncoder, "new", rb_yajl_encoder_new, -1);
+    rb_define_singleton_method(cEncoder, "encode", rb_yajl_encoder_s_encode, -1);
     rb_define_method(cEncoder, "initialize", rb_yajl_encoder_init, -1);
     rb_define_method(cEncoder, "encode", rb_yajl_encoder_encode, -1);
     rb_define_method(cEncoder, "on_progress=", rb_yajl_encoder_set_progress_cb, 1);
@@ -1618,6 +1556,9 @@ void Init_yajl() {
     intern_to_sym = rb_intern("to_sym");
     intern_has_key = rb_intern("has_key?");
     intern_as_json = rb_intern("as_json");
+    intern_write = rb_intern("write");
+    intern_new = rb_intern("new");
+    intern_encode = rb_intern("encode");
 
     sym_allow_comments = ID2SYM(rb_intern("allow_comments"));
     sym_check_utf8 = ID2SYM(rb_intern("check_utf8"));
