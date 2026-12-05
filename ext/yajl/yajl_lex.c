@@ -331,8 +331,27 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
                     *offset += 8;
                 }
             }
-            while (*offset < jsonTextLen && !(stringScanTable[jsonText[*offset]] & stopMask)) {
-                (*offset)++;
+            for (;;) {
+                while (*offset < jsonTextLen && !(stringScanTable[jsonText[*offset]] & stopMask)) {
+                    (*offset)++;
+                }
+                /* Accept whole well-formed multibyte chars here, by yajl_lex_utf8_char's rules. Anything
+                 * else, including a char cut off by the end of the text, is left to the code below. */
+                if (*offset < jsonTextLen && (stopMask & STR_HIGH) && jsonText[*offset] >= 0x80) {
+                    const unsigned char * c = jsonText + *offset;
+                    unsigned int avail = jsonTextLen - *offset, n;
+                    if ((c[0] >> 5) == 0x6) n = 2;
+                    else if ((c[0] >> 4) == 0x0e) n = 3;
+                    else if ((c[0] >> 3) == 0x1e) n = 4;
+                    else break;
+                    if (avail < n || (c[1] >> 6) != 0x2 ||
+                        (n > 2 && (c[2] >> 6) != 0x2) || (n > 3 && (c[3] >> 6) != 0x2)) {
+                        break;
+                    }
+                    *offset += n;
+                    continue;
+                }
+                break;
             }
         }
 
@@ -553,6 +572,7 @@ yajl_lex_lex_impl(yajl_lexer lexer, const unsigned char * jsonText,
 
         /* Skip a run of whitespace, as the switch below would one byte at a time. */
         if (!useBuf) {
+            /* Indentation is mostly a newline and a run of spaces: take the spaces 8 at a time. */
             while (*offset < jsonTextLen) {
                 unsigned char ws = jsonText[*offset];
                 if (ws != ' ' && ws != '\n' && ws != '\r' && ws != '\t' && ws != '\v' && ws != '\f') {
@@ -560,6 +580,11 @@ yajl_lex_lex_impl(yajl_lexer lexer, const unsigned char * jsonText,
                 }
                 (*offset)++;
                 startOffset++;
+                while (jsonTextLen - *offset >= 8 &&
+                       yajl_swar_load(jsonText + *offset) == YAJL_SWAR_ONES * ' ') {
+                    *offset += 8;
+                    startOffset += 8;
+                }
             }
         }
 
