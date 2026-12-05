@@ -31,6 +31,7 @@
  */ 
 
 #include "yajl_lex.h"
+#include "yajl_swar.h"
 #include "yajl_buf.h"
 
 #include <stdlib.h>
@@ -318,6 +319,18 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
 
         /* Skip plain bytes, which the checks below would all accept. */
         if (!useBuf) {
+            if (stopMask & STR_HIGH) {
+                while (jsonTextLen - *offset >= 8) {
+                    uint64_t v = yajl_swar_load(jsonText + *offset);
+                    if (yajl_swar_json_special(v) | (v & YAJL_SWAR_HIGHS)) break;
+                    *offset += 8;
+                }
+            } else {
+                while (jsonTextLen - *offset >= 8 &&
+                       !yajl_swar_json_special(yajl_swar_load(jsonText + *offset))) {
+                    *offset += 8;
+                }
+            }
             while (*offset < jsonTextLen && !(stringScanTable[jsonText[*offset]] & stopMask)) {
                 (*offset)++;
             }

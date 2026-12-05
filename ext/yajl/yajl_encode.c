@@ -31,6 +31,7 @@
  */ 
 
 #include "yajl_encode.h"
+#include "yajl_swar.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -110,6 +111,11 @@ yajl_string_encode_impl(const yajl_print_t print,
     while (end < len) {
         const char * escaped = NULL;
 
+        if (mask == ESC_ALWAYS) {
+            while (len - end >= 8 && !yajl_swar_json_special(yajl_swar_load(str + end))) {
+                end += 8;
+            }
+        }
         while (end < len && !(escapeTable[str[end]] & mask)) {
             end++;
         }
