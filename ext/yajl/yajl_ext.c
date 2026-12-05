@@ -242,8 +242,20 @@ static int yajl_encode_part_hash_i(VALUE key, VALUE val, VALUE iter_v) {
     /* key must be a string */
     VALUE keyStr = yajl_key_to_string(key);
 
-    /* the key */
-    yajl_encode_part(iter->w, keyStr, iter->io);
+    /* the key: straight to the generator when it's a String and nothing is streaming out, as the
+     * buffer is only flushed to an IO or on_progress between values */
+    if (iter->io == Qnil && ((yajl_encoder_wrapper *)iter->w)->on_progress_callback == Qnil &&
+        RB_TYPE_P(keyStr, T_STRING)) {
+        yajl_gen_status status = yajl_gen_string(((yajl_encoder_wrapper *)iter->w)->encoder,
+                                                 (const unsigned char *)RSTRING_PTR(keyStr),
+                                                 (unsigned int)RSTRING_LEN(keyStr));
+        RB_GC_GUARD(keyStr);
+        if (status != yajl_gen_status_ok) {
+            yajl_raise_encode_error_for_status(status, keyStr);
+        }
+    } else {
+        yajl_encode_part(iter->w, keyStr, iter->io);
+    }
     /* the value */
     yajl_encode_part(iter->w, val, iter->io);
 

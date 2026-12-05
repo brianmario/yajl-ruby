@@ -239,17 +239,23 @@ yajl_gen_double(yajl_gen g, double number)
     return yajl_gen_status_ok;
 }
 
+/* "00" to "99", for writing two digits per division. */
+static const char digitPairs[201] =
+    "0001020304050607080910111213141516171819"
+    "2021222324252627282930313233343536373839"
+    "4041424344454647484950515253545556575859"
+    "6061626364656667686970717273747576777879"
+    "8081828384858687888990919293949596979899";
+
 yajl_gen_status
 yajl_gen_long(yajl_gen g, long val)
 {
     char buf[32], *b = buf + sizeof buf;
-    unsigned int len = 0;
     unsigned long uval;
 
     ENSURE_VALID_STATE; ENSURE_NOT_KEY; INSERT_SEP; INSERT_WHITESPACE;
 
     if (val < 0) {
-        PRINT(g, "-", 1);
         // Avoid overflow. This shouldn't happen because FIXNUMs are 1 bit less
         // than LONGs, but good to be safe.
         uval = 1 + (unsigned long)(-(val + 1));
@@ -257,12 +263,23 @@ yajl_gen_long(yajl_gen g, long val)
         uval = val;
     }
 
-    do {
-        *--b = "0123456789"[uval % 10];
-        uval /= 10;
-        len++;
-    } while(uval);
-    PRINT(g, b, len);
+    while (uval >= 100) {
+        unsigned int pair = (unsigned int)(uval % 100) * 2;
+        uval /= 100;
+        *--b = digitPairs[pair + 1];
+        *--b = digitPairs[pair];
+    }
+    if (uval >= 10) {
+        unsigned int pair = (unsigned int)uval * 2;
+        *--b = digitPairs[pair + 1];
+        *--b = digitPairs[pair];
+    } else {
+        *--b = (char)('0' + uval);
+    }
+    if (val < 0) {
+        *--b = '-';
+    }
+    PRINT(g, b, (unsigned int)(buf + sizeof buf - b));
 
     APPENDED_ATOM;
     FINAL_NEWLINE;
