@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 (Unreleased)
+## 1.5.0 (December 21st, 2026)
 
 ### Crashes fixed
 * fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
@@ -39,7 +39,7 @@
 * test every supported Ruby in CI, on GitHub Actions
 * replace the README's outdated 2010 benchmark tables with current Ruby 4.0 / `json` 3.2 comparisons (#112)
 
-## 1.4.5 (Unreleased)
+## 1.4.5 (December 21st, 2026)
 * security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
   * fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
   * fix `Yajl::Projector` hanging or aborting on some inputs with comments or a stray `/`. It now raises `Yajl::ParseError`
