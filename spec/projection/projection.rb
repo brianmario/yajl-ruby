@@ -495,4 +495,79 @@ EOJ
   it "handles objects whose second key has escape sequences" do
     expect(project(nil, json: '{"foo": "bar", "\ud83d\ude00": "grinning face"}')).to eql({"foo" => "bar", "😀" => "grinning face"})
   end
+
+  # Most of these used to abort the whole Ruby process, through rb_bug.
+  # The ones that skip a container holding a slash used to loop forever instead.
+  {
+    "invalid UTF-8 in an array"                 => %(["bad\xBC"]),
+    "invalid UTF-8 in an object"                => %({"a": "bad\xBC"}),
+    "invalid UTF-8 in a key"                    => %({"bad\xBC": 1}),
+    "invalid UTF-8 in a skipped value"          => %({"a": 1, "b": "bad\xBC"}),
+    "a bad escape"                              => '["\q"]',
+    "a closing bracket for a value"             => '[}',
+    "a closing brace for a value"               => '{"a": ]',
+    "a closing bracket for a key"               => '{"a": {]',
+    "a slash"                                   => '[/]',
+    "a comment"                                 => '[/* x */ 1]',
+    "a slash in a skipped container"            => '{"b": [/]}',
+    "a comment in a skipped container"          => '{"b": {/* x */}}',
+    "a lexical error as the first token"        => '@',
+  }.each do |description, json|
+    it "raises a parse error for #{description}" do
+      expect {
+        project({"a" => nil}, json: json)
+      }.to raise_error(Yajl::ParseError)
+    end
+
+    it "raises a parse error for #{description} without a schema" do
+      expect {
+        project(nil, json: json)
+      }.to raise_error(Yajl::ParseError)
+    end
+  end
+
+  # Building a container recurses in C, so deep nesting used to overflow the stack and crash the process.
+  describe "nesting depth" do
+    def nested_arrays(depth)
+      "[" * depth + "]" * depth
+    end
+
+    it "projects arrays nested Yajl::MAX_DEPTH deep" do
+      expect(project(nil, json: nested_arrays(Yajl::MAX_DEPTH)).flatten).to eql([])
+    end
+
+    it "raises a parse error for arrays nested deeper than Yajl::MAX_DEPTH" do
+      expect {
+        project(nil, json: nested_arrays(Yajl::MAX_DEPTH + 1))
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "raises a parse error for nesting deep enough to overflow the stack" do
+      expect {
+        project(nil, json: nested_arrays(100_000))
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "raises a parse error for deep nesting under a selected key" do
+      expect {
+        project({"a" => nil}, json: %({"a": #{nested_arrays(100_000)}}))
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "counts objects as well as arrays" do
+      json = '{"a":' * (Yajl::MAX_DEPTH + 1) + '1' + '}' * (Yajl::MAX_DEPTH + 1)
+      expect {
+        project(nil, json: json)
+      }.to raise_error(Yajl::ParseError, /Max nesting depth/)
+    end
+
+    it "skips deep nesting under a key the schema doesn't select" do
+      expect(project({"a" => nil}, json: %({"b": #{nested_arrays(100_000)}, "a": 1}))).to eql({"a" => 1})
+    end
+
+    it "projects again after hitting the limit" do
+      expect { project(nil, json: nested_arrays(Yajl::MAX_DEPTH + 1)) }.to raise_error(Yajl::ParseError)
+      expect(project(nil, json: '[[1]]')).to eql([[1]])
+    end
+  end
 end

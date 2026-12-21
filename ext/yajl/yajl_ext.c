@@ -656,6 +656,8 @@ struct yajl_event_stream_s {
     unsigned int offset;
 
     yajl_lexer lexer; // event source
+
+    unsigned int depth; // containers being built, to bound the recursion
 };
 
 typedef struct yajl_event_stream_s *yajl_event_stream_t;
@@ -666,6 +668,12 @@ struct yajl_event_s {
     unsigned int len;
 };
 typedef struct yajl_event_s yajl_event_t;
+
+static void yajl_event_stream_check_token(yajl_event_stream_t parser, yajl_tok token) {
+    if (token == yajl_tok_error) {
+        rb_raise(cParseError, "lexical error: %s", yajl_lex_error_to_string(yajl_lex_get_error(parser->lexer)));
+    }
+}
 
 static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) {
     assert(parser->stream);
@@ -701,6 +709,8 @@ static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) 
                 continue;
             }
 
+            yajl_event_stream_check_token(parser, token);
+
             event.token = token;
 
             return event;
@@ -713,6 +723,8 @@ static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) 
         if (token == yajl_tok_eof) {
            continue;
         }
+
+        yajl_event_stream_check_token(parser, token);
 
         event.token = token;
 
@@ -732,13 +744,25 @@ static VALUE rb_yajl_projector_build_string(yajl_event_stream_t parser, yajl_eve
 static VALUE rb_yajl_projector_filter(yajl_event_stream_t parser, VALUE schema, yajl_event_t event) {
     assert(parser->stream);
 
+    VALUE result;
+
     switch(event.token) {
         case yajl_tok_left_brace:
-            return rb_yajl_projector_filter_array_subtree(parser, schema, event);
-            break;
         case yajl_tok_left_bracket:
-            return rb_yajl_projector_filter_object_subtree(parser, schema, event);
-            break;
+            // Building a container recurses, so unbounded nesting would overflow the C stack.
+            // Skipped containers don't recurse, so they need no limit.
+            if (++parser->depth > YAJL_MAX_DEPTH) {
+                rb_raise(cParseError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
+            }
+
+            if (event.token == yajl_tok_left_brace) {
+                result = rb_yajl_projector_filter_array_subtree(parser, schema, event);
+            } else {
+                result = rb_yajl_projector_filter_object_subtree(parser, schema, event);
+            }
+
+            parser->depth--;
+            return result;
         default:
             return rb_yajl_projector_build_simple_value(parser, event);
     }
@@ -942,7 +966,7 @@ static VALUE rb_yajl_projector_build_simple_value(yajl_event_stream_t parser, ya
             rb_raise(cParseError, "unexpected colon while constructing value");
 
         default:;
-            rb_bug("we should never get here");
+            rb_raise(cParseError, "unexpected %s while constructing value", yajl_tok_name(event.token));
     }
 }
 
@@ -988,11 +1012,27 @@ static VALUE rb_yajl_projector_build_string(yajl_event_stream_t parser, yajl_eve
     }
 }
 
-static VALUE rb_protected_yajl_projector_filter(VALUE pointer) {
-    VALUE *args = (VALUE *)pointer;
-    return rb_yajl_projector_filter((struct yajl_event_stream_s *)args[0],
-                                                                  args[1],
-                                                 *(yajl_event_t *)args[2]);
+struct yajl_projector_args {
+    yajl_event_stream_t parser;
+    VALUE schema;
+};
+
+static VALUE rb_yajl_projector_project_body(VALUE pointer) {
+    struct yajl_projector_args *args = (struct yajl_projector_args *)pointer;
+
+    // The first read can raise too, so it goes inside rb_ensure with the rest.
+    yajl_event_t event = yajl_event_stream_next(args->parser, 1);
+
+    if (!(event.token == yajl_tok_left_brace || event.token == yajl_tok_left_bracket)) {
+        rb_raise(cParseError, "expected left bracket or brace, actually read %s", yajl_tok_name(event.token));
+    }
+
+    return rb_yajl_projector_filter(args->parser, args->schema, event);
+}
+
+static VALUE rb_yajl_projector_project_ensure(VALUE pointer) {
+    yajl_lex_free(((yajl_event_stream_t)pointer)->lexer);
+    return Qnil;
 }
 
 /*
@@ -1015,29 +1055,16 @@ static VALUE rb_yajl_projector_project(VALUE self, VALUE schema) {
         .lexer = yajl_lex_alloc(&rb_alloc_funcs, 0, 1),
     };
 
-    yajl_event_t event = yajl_event_stream_next(&parser, 1);
+    struct yajl_projector_args args = {
+        .parser = &parser,
+        .schema = schema,
+    };
+
+    VALUE result = rb_ensure(rb_yajl_projector_project_body, (VALUE)&args,
+                             rb_yajl_projector_project_ensure, (VALUE)&parser);
 
     RB_GC_GUARD(stream);
     RB_GC_GUARD(buffer);
-
-    VALUE result;
-    int state = 0;
-
-    if (event.token == yajl_tok_left_brace || event.token == yajl_tok_left_bracket) {
-        VALUE args[3];
-        args[0] = (VALUE)&parser;
-        args[1] = schema;
-        args[2] = (VALUE)&event;
-        result = rb_protect(rb_protected_yajl_projector_filter,
-                            (VALUE)args,
-                            &state);
-    } else {
-        yajl_lex_free(parser.lexer);
-        rb_raise(cParseError, "expected left bracket or brace, actually read %s", yajl_tok_name(event.token));
-    }
-
-    yajl_lex_free(parser.lexer);
-    if (state) rb_jump_tag(state);
 
     return result;
 }
