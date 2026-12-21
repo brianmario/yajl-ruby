@@ -8,6 +8,26 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Trust the compiler's byte order, including on big-endian AArch64. */
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__)
+#  if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#    define YAJL_LITTLE_ENDIAN 1
+#  endif
+#elif defined(_WIN32) || defined(__x86_64__) || defined(__i386__) || defined(__AARCH64EL__)
+#  define YAJL_LITTLE_ENDIAN 1
+#endif
+
+/* SIMD scans use __builtin_ctz/ctzll. Other compilers use the portable path. */
+#if defined(__GNUC__) || defined(__clang__)
+#  if defined(YAJL_LITTLE_ENDIAN) && defined(__aarch64__) && defined(__ARM_NEON)
+#    define YAJL_NEON 1
+#    include <arm_neon.h>
+#  elif defined(__SSE2__)
+#    define YAJL_SSE2 1
+#    include <emmintrin.h>
+#  endif
+#endif
+
 #define YAJL_SWAR_ONES  0x0101010101010101ULL
 #define YAJL_SWAR_HIGHS 0x8080808080808080ULL
 

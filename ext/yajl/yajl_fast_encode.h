@@ -16,14 +16,6 @@
 #include "yajl_swar.h"
 #include "yajl_dtoa.h"
 
-#if defined(__aarch64__) || defined(_M_ARM64)
-#  define YAJL_ENC_NEON 1
-#  include <arm_neon.h>
-#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#  define YAJL_ENC_SSE2 1
-#  include <emmintrin.h>
-#endif
-
 #if defined(__GNUC__) || defined(__clang__)
 #  define YAJL_ENC_ALWAYS_INLINE static inline __attribute__((always_inline))
 #  define YAJL_ENC_NOINLINE static __attribute__((noinline))
@@ -350,7 +342,7 @@ static inline void yajl_enc_string_plain(yajl_enc_ctx *ctx, const unsigned char 
     dst = ctx->ptr;
     *dst++ = '"';
 
-#ifdef YAJL_ENC_NEON
+#ifdef YAJL_NEON
     {
         const uint8x16_t v_ctrl = vdupq_n_u8(0x20);
         const uint8x16_t v_quot = vdupq_n_u8('"');
@@ -378,7 +370,7 @@ static inline void yajl_enc_string_plain(yajl_enc_ctx *ctx, const unsigned char 
             }
         }
     }
-#elif defined(YAJL_ENC_SSE2)
+#elif defined(YAJL_SSE2)
     {
         const __m128i v_zero = _mm_setzero_si128();
         const __m128i v_e0   = _mm_set1_epi8((char)0xe0);

@@ -39,19 +39,6 @@
 #include <assert.h>
 #include <string.h>
 
-#if defined(__aarch64__) || defined(_M_ARM64)
-#  define YAJL_LEX_NEON 1
-#  include <arm_neon.h>
-#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#  define YAJL_LEX_SSE2 1
-#  include <emmintrin.h>
-#endif
-
-#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || \
-    defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)
-#  define YAJL_LEX_LE 1
-#endif
-
 const char *yajl_tok_name(yajl_tok tok) {
     switch (tok) {
         case yajl_tok_bool: return "bool";
@@ -333,7 +320,7 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
         /* Skip plain bytes, which the checks below would all accept. */
         if (!useBuf) {
             for (;;) {
-#ifdef YAJL_LEX_NEON
+#ifdef YAJL_NEON
                 if (stopMask & STR_HIGH) {
                     const int8x16_t v_low  = vdupq_n_s8(0x20);
                     const uint8x16_t v_quot = vdupq_n_u8('"');
@@ -366,7 +353,7 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
                         *offset += 16;
                     }
                 }
-#elif defined(YAJL_LEX_SSE2)
+#elif defined(YAJL_SSE2)
                 if (stopMask & STR_HIGH) {
                     const __m128i v_low  = _mm_set1_epi8(0x20);
                     const __m128i v_quot = _mm_set1_epi8('"');
@@ -407,7 +394,7 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
                         uint64_t v = yajl_swar_load(jsonText + *offset);
                         uint64_t m = yajl_swar_json_special(v) | (v & YAJL_SWAR_HIGHS);
                         if (m != 0) {
-#if defined(YAJL_LEX_LE) && (defined(__GNUC__) || defined(__clang__))
+#if defined(YAJL_LITTLE_ENDIAN) && (defined(__GNUC__) || defined(__clang__))
                             *offset += (unsigned int)(__builtin_ctzll(m) >> 3);
 #endif
                             break;
@@ -418,7 +405,7 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
                     while (jsonTextLen - *offset >= 8) {
                         uint64_t m = yajl_swar_json_special(yajl_swar_load(jsonText + *offset));
                         if (m != 0) {
-#if defined(YAJL_LEX_LE) && (defined(__GNUC__) || defined(__clang__))
+#if defined(YAJL_LITTLE_ENDIAN) && (defined(__GNUC__) || defined(__clang__))
                             *offset += (unsigned int)(__builtin_ctzll(m) >> 3);
 #endif
                             break;
@@ -675,7 +662,7 @@ yajl_lex_lex_impl(yajl_lexer lexer, const unsigned char * jsonText,
                 }
                 (*offset)++;
                 startOffset++;
-#ifdef YAJL_LEX_NEON
+#ifdef YAJL_NEON
                 while (jsonTextLen - *offset >= 16) {
                     uint8x16_t v = vld1q_u8(jsonText + *offset);
                     uint8x16_t ne = vmvnq_u8(vceqq_u8(v, vdupq_n_u8(' ')));
@@ -689,7 +676,7 @@ yajl_lex_lex_impl(yajl_lexer lexer, const unsigned char * jsonText,
                     *offset += 16;
                     startOffset += 16;
                 }
-#elif defined(YAJL_LEX_SSE2)
+#elif defined(YAJL_SSE2)
                 while (jsonTextLen - *offset >= 16) {
                     __m128i v = _mm_loadu_si128((const __m128i *)(jsonText + *offset));
                     int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' ')));

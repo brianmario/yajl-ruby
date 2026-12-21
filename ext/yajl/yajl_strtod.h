@@ -9,6 +9,7 @@
 #ifndef __YAJL_STRTOD_H__
 #define __YAJL_STRTOD_H__
 
+#include <float.h>
 #include <stdint.h>
 #include <string.h>
 #include "yajl_pow10_table.h"
@@ -31,11 +32,13 @@
 #    define RB_UNLIKELY(x) (x)
 #  endif
 #endif
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 static const double yajl_strtod_exact_pow10[23] = {
     1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
     1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
     1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
 };
+#endif
 
 YAJL_STRTOD_INLINE int yajl_strtod_clz64(uint64_t x)
 {
@@ -137,6 +140,7 @@ YAJL_STRTOD_INLINE int yajl_eisel_lemire(uint64_t mant, int64_t exp10, int neg, 
         return 1;
     }
 
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
     /* Clinger's fast path: single exact IEEE-754 multiply or divide. */
     if (mant <= UINT64_C(0x001FFFFFFFFFFFFF) && exp10 >= -22 && exp10 <= 22) {
         double d = (double)mant;
@@ -149,6 +153,7 @@ YAJL_STRTOD_INLINE int yajl_eisel_lemire(uint64_t mant, int64_t exp10, int neg, 
         return 1;
     }
 
+#endif
     if (RB_UNLIKELY(exp10 < YAJL_POW10_MIN_Q || exp10 > 308)) {
         return 0;
     }

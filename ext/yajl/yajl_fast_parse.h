@@ -30,19 +30,6 @@
 #include "yajl_strtod.h"
 #endif
 
-#if defined(__aarch64__) || defined(_M_ARM64)
-#  define YAJL_FP_NEON 1
-#  include <arm_neon.h>
-#elif defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#  define YAJL_FP_SSE2 1
-#  include <emmintrin.h>
-#endif
-
-#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) || \
-    defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)
-#  define YAJL_FP_LE 1
-#endif
-
 #if defined(__GNUC__) || defined(__clang__)
 #  define YAJL_FP_INLINE static inline __attribute__((always_inline))
 #  define YAJL_FP_NOINLINE static __attribute__((noinline))
@@ -105,7 +92,7 @@ yajl_fp_skip_slow(const unsigned char * p, const unsigned char * end, int allowC
     for (;;) {
         while (p < end && yajl_fp_ws_table[*p]) {
             p++;
-#ifdef YAJL_FP_NEON
+#ifdef YAJL_NEON
             while (end - p >= 16) {
                 uint8x16_t v = vld1q_u8(p);
                 uint8x16_t ne = vmvnq_u8(vceqq_u8(v, vdupq_n_u8(' ')));
@@ -116,7 +103,7 @@ yajl_fp_skip_slow(const unsigned char * p, const unsigned char * end, int allowC
                 }
                 p += 16;
             }
-#elif defined(YAJL_FP_SSE2)
+#elif defined(YAJL_SSE2)
             while (end - p >= 16) {
                 __m128i v = _mm_loadu_si128((const __m128i *)p);
                 int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' ')));
@@ -182,7 +169,7 @@ yajl_fp_skip(const unsigned char * p, const unsigned char * end, int allowCommen
             }
         } else if (c == '\n') {
             p++;
-#ifdef YAJL_FP_NEON
+#ifdef YAJL_NEON
             if (YAJL_FP_LIKELY(end - p >= 16)) {
                 uint8x16_t v = vld1q_u8(p);
                 uint8x16_t ne = vmvnq_u8(vceqq_u8(v, vdupq_n_u8(' ')));
@@ -194,7 +181,7 @@ yajl_fp_skip(const unsigned char * p, const unsigned char * end, int allowCommen
                     }
                 }
             }
-#elif defined(YAJL_FP_SSE2)
+#elif defined(YAJL_SSE2)
             if (YAJL_FP_LIKELY(end - p >= 16)) {
                 __m128i v = _mm_loadu_si128((const __m128i *)p);
                 int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' ')));
@@ -225,7 +212,7 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, const int che
     for (;;) {
         unsigned char c;
 
-#ifdef YAJL_FP_NEON
+#ifdef YAJL_NEON
         if (checkUTF8) {
             const int8x16_t v_low  = vdupq_n_s8(0x20);
             const uint8x16_t v_quot = vdupq_n_u8('"');
@@ -259,7 +246,7 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, const int che
                 p += 16;
             }
         }
-#elif defined(YAJL_FP_SSE2)
+#elif defined(YAJL_SSE2)
         if (checkUTF8) {
             const __m128i v_low  = _mm_set1_epi8(0x20);
             const __m128i v_quot = _mm_set1_epi8('"');
@@ -302,7 +289,7 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, const int che
                 uint64_t v = yajl_swar_load(p);
                 uint64_t m = yajl_swar_json_special(v) | (v & YAJL_SWAR_HIGHS);
                 if (m != 0) {
-#if defined(YAJL_FP_LE) && (defined(__GNUC__) || defined(__clang__))
+#if defined(YAJL_LITTLE_ENDIAN) && (defined(__GNUC__) || defined(__clang__))
                     p += (unsigned int)(__builtin_ctzll(m) >> 3);
 #endif
                     break;
@@ -313,7 +300,7 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, const int che
             while (end - p >= 8) {
                 uint64_t m = yajl_swar_json_special(yajl_swar_load(p));
                 if (m != 0) {
-#if defined(YAJL_FP_LE) && (defined(__GNUC__) || defined(__clang__))
+#if defined(YAJL_LITTLE_ENDIAN) && (defined(__GNUC__) || defined(__clang__))
                     p += (unsigned int)(__builtin_ctzll(m) >> 3);
 #endif
                     break;
@@ -480,7 +467,7 @@ yajl_fp_decode_and_emit(void * ctx, const unsigned char * s, const unsigned char
                     return 0;
             }
         }
-#ifdef YAJL_FP_NEON
+#ifdef YAJL_NEON
         while (e - p >= 16) {
             uint8x16_t v = vld1q_u8(p);
             uint8x16_t eq = vceqq_u8(v, vdupq_n_u8('\\'));
@@ -495,7 +482,7 @@ yajl_fp_decode_and_emit(void * ctx, const unsigned char * s, const unsigned char
             p += 16;
             dst += 16;
         }
-#elif defined(YAJL_FP_SSE2)
+#elif defined(YAJL_SSE2)
         while (e - p >= 16) {
             __m128i v = _mm_loadu_si128((const __m128i *)p);
             int mask = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('\\')));
@@ -529,7 +516,7 @@ yajl_fp_decode_and_emit(void * ctx, const unsigned char * s, const unsigned char
     return 1;
 }
 
-#ifdef YAJL_FP_LE
+#ifdef YAJL_LITTLE_ENDIAN
 YAJL_FP_INLINE int yajl_fp_is_8digits(uint64_t v)
 {
     return ((v & UINT64_C(0xF0F0F0F0F0F0F0F0)) == UINT64_C(0x3030303030303030)) &&
@@ -601,7 +588,7 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
                 p++;
             }
         }
-#ifdef YAJL_FP_LE
+#ifdef YAJL_LITTLE_ENDIAN
         if (end - p >= 8 && digits <= 11 && digits > 0) {
             uint64_t w = yajl_swar_load(p);
             if (yajl_fp_is_8digits(w)) {
