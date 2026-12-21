@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.5 (Unreleased)
+## 1.4.5 (December 18th, 2026)
 * security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
   * fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
   * fix `Yajl::Projector` hanging or aborting on some inputs with comments or a stray `/`. It now raises `Yajl::ParseError`
