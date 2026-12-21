@@ -13,9 +13,9 @@ require 'yajl/yajl'
 # Ruby bindings to the excellent Yajl (Yet Another JSON Parser) ANSI C library.
 module Yajl
 
-  # For compatibility, has the same signature of Yajl::Parser.parse
-  def self.load(str_or_io, options=nil, read_bufsize=nil, &block)
-    return Parser.parse(str_or_io, &block) if options.nil? && read_bufsize.nil?
+  # Distinguish omitted options from explicit nil without allocating a default Hash.
+  def self.load(str_or_io, options = (options_omitted = true), read_bufsize = nil, &block)
+    return Parser.parse(str_or_io, &block) if options_omitted
     Parser.parse(str_or_io, options, read_bufsize, &block)
   end
 

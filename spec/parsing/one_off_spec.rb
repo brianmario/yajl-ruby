@@ -48,6 +48,25 @@ describe "One-off JSON examples" do
     expect(Yajl::Parser.parse(io)).to eq({"key" => 1234})
   end
 
+  it "rejects explicit nil options when parsing a String" do
+    expect { Yajl::Parser.parse('{}', nil) }.to raise_error(TypeError)
+  end
+
+  it "rejects explicit nil options when parsing an IO" do
+    expect { Yajl::Parser.parse(StringIO.new('{}'), nil) }.to raise_error(TypeError)
+  end
+
+  it "passes an options hash to a parser subclass even when options are omitted" do
+    parser = Class.new(Yajl::Parser) do
+      def self.new(options)
+        options[:symbolize_keys] = true
+        super
+      end
+    end
+
+    expect(parser.parse('{"key":1}')).to eq({:key => 1})
+  end
+
   it "should parse using it's class method, from a string with symbolized keys" do
     expect(Yajl::Parser.parse('{"key": 1234}', :symbolize_keys => true)).to eq({:key => 1234})
   end

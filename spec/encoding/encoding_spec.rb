@@ -96,6 +96,17 @@ describe "Yajl JSON encoder" do
      end
    end
 
+  it "passes an options hash to an encoder subclass even when options are omitted" do
+    encoder = Class.new(Yajl::Encoder) do
+      def self.new(options)
+        options[:terminator] = "\n"
+        super
+      end
+    end
+
+    expect(encoder.encode([1])).to eq("[1]\n")
+  end
+
   it "should encode with :pretty turned on and a single space indent, to an IO" do
     output = "{\n \"foo\": 1234\n}"
     obj = {:foo => 1234}

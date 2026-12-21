@@ -741,7 +741,7 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
 
     if (RB_LIKELY(klass == cParser && !rb_block_given_p() && RB_TYPE_P(input, T_STRING))) {
         long len;
-        if (opts != Qnil) {
+        if (argc > 1) {
             Check_Type(opts, T_HASH);
             if (rb_hash_aref(opts, sym_allow_comments) == Qfalse) {
                 allowComments = 0;
@@ -829,8 +829,14 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
     }
 
     {
-        VALUE parser = (opts != Qnil) ? rb_funcall(klass, intern_new, 1, opts) : rb_funcall(klass, intern_new, 0);
+        VALUE parser;
         VALUE call_argv[2] = { input, rbufsize };
+        if (klass == cParser && argc == 1) {
+            parser = rb_funcall(klass, intern_new, 0);
+        } else {
+            /* Subclasses may require the options hash even when the caller omitted it. */
+            parser = rb_funcall(klass, intern_new, 1, argc == 1 ? rb_hash_new() : opts);
+        }
         if (rb_block_given_p()) {
             return rb_funcall_with_block(parser, intern_parse, 2, call_argv, rb_block_proc());
         }
@@ -1527,7 +1533,7 @@ static VALUE rb_yajl_encoder_s_encode(int argc, VALUE * argv, VALUE klass) {
     }
 
     if (RB_UNLIKELY(klass != cEncoder)) {
-        VALUE enc = opts != Qnil ? rb_funcall(klass, intern_new, 1, opts) : rb_funcall(klass, intern_new, 0);
+        VALUE enc = rb_funcall(klass, intern_new, 1, opts == Qnil ? rb_hash_new() : opts);
         VALUE call_argv[2] = { obj, io };
         if (rb_block_given_p()) {
             return rb_funcall_with_block(enc, intern_encode, 2, call_argv, rb_block_proc());

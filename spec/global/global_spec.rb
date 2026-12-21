@@ -33,6 +33,10 @@ describe "Yajl" do
       expect(Yajl.load('{"a":1234}')).to eql({"a" => 1234})
     end
 
+    it "rejects explicit nil options" do
+      expect { Yajl.load('{}', nil) }.to raise_error(TypeError)
+    end
+
     it "should be able to parse from an IO" do
       io = StringIO.new('{"a":1234}')
       expect(Yajl.load(io)).to eql({"a" => 1234})

@@ -27,6 +27,7 @@
 * speed up streaming parsing (`parse_chunk`, IO, and block parses) with direct-from-input lexing, NEON/SSE2 string and whitespace scans, bulk array/hash construction, and the interned key cache
 
 ### Behaviour changes
+* `Yajl::Parser.parse` and `Yajl::Encoder.encode` now report `-1` instead of `-2` for `Method#arity` because they are implemented in C. Both still require at least one argument
 * parsing more than one number with no block or `on_parse_complete` now raises the same error as any other value. `Yajl::Parser.parse("1 2 ")` used to silently return `1`
 * deprecation warnings now go to stderr rather than stdout
 * `yajl/json_gem` now prints a deprecation warning
