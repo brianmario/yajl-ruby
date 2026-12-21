@@ -941,8 +941,8 @@ static VALUE rb_yajl_projector_build_simple_value(yajl_event_stream_t parser, ya
         case yajl_tok_colon:
             rb_raise(cParseError, "unexpected colon while constructing value");
 
-        default:;
-            rb_bug("we should never get here");
+        default:
+            rb_raise(cParseError, "unexpected token while constructing value: %s", yajl_tok_name(event.token));
     }
 }
 

@@ -495,4 +495,12 @@ EOJ
   it "handles objects whose second key has escape sequences" do
     expect(project(nil, json: '{"foo": "bar", "\ud83d\ude00": "grinning face"}')).to eql({"foo" => "bar", "😀" => "grinning face"})
   end
+
+  it "raises ParseError instead of aborting on malformed tokens inside containers" do
+    ['[}', '[@]', '{"a":}', '{"a": ]}', '{"a": [}'].each do |bad_json|
+      expect {
+        Yajl::Projector.new(StringIO.new(bad_json)).project(nil)
+      }.to raise_error(Yajl::ParseError), "expected ParseError for #{bad_json.inspect}"
+    end
+  end
 end
