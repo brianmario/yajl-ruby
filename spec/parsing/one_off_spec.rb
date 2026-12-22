@@ -104,6 +104,23 @@ describe "One-off JSON examples" do
     end
   end
 
+  if GC.method(:start).parameters.include?([:key, :global])
+    it "keeps cached keys alive across Ractor-local and global GC" do
+      # Ruby 4.1 only performs a local collection while another Ractor is running.
+      other = Ractor.new { Ractor.receive }
+      input = '{"café_42":1,"record_42":2}'
+      Yajl::Parser.parse(input)
+      GC.start(global: false)
+      GC.start(global: true)
+
+      parsed = Yajl::Parser.parse(input)
+      expect(Yajl::Encoder.encode(parsed)).to eq(input)
+      expect(parsed.keys).to all(be_frozen)
+    ensure
+      other.send(nil).join if other
+    end
+  end
+
   it "distinguishes short integers from fractions, exponents and larger integers" do
     input = '[0,-0,-999999999999999999,1000000000000000000,0.25,1E3,-2e-1,5]'
     values = Yajl::Parser.parse(input)

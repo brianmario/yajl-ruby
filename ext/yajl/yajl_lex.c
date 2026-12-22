@@ -413,7 +413,9 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
                         *offset += 8;
                     }
                 }
+#if defined(YAJL_NEON) || defined(YAJL_SSE2)
               lex_str_check:
+#endif
                 while (*offset < jsonTextLen && !(stringScanTable[jsonText[*offset]] & stopMask)) {
                     (*offset)++;
                 }

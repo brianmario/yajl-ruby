@@ -24,6 +24,7 @@ Gem::Specification.new do |s|
   s.add_development_dependency 'rspec'
   # benchmarks
   s.add_development_dependency 'activesupport'
+  s.add_development_dependency 'benchmark'
   s.add_development_dependency 'json'
   s.add_development_dependency "benchmark-memory"
 end

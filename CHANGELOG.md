@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 (December 21st, 2026)
+## 1.5.0 (unreleased)
 
 ### Crashes fixed
 * fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
@@ -39,7 +39,7 @@
 * the gem no longer includes specs, benchmarks or examples, taking it from 558 KB to about 100 KB (#103, #160)
 * building the gem no longer needs git, and the gemspec can be loaded from any directory (#223)
 * remove code for Rubies older than the required 2.6, and for Rubinius
-* test every supported Ruby in CI, on GitHub Actions
+* test Ruby 2.6 through 4.1 in CI, including Ruby 4.0 and 4.1 on macOS
 * replace the README's outdated 2010 benchmark tables with current Ruby 4.0 / `json` 3.2 comparisons (#112)
 
 ## 1.4.5 (December 21st, 2026)

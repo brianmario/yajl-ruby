@@ -769,6 +769,8 @@ yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * 
 
   after_value:
     if (YAJL_FP_UNLIKELY(depth == 0)) {
+        /* A streamed container can only succeed where we set *close below. */
+        if (close) return 0;
         p = yajl_fp_skip(p, end, allowComments);
         return p == end;
     }
