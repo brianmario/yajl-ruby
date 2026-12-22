@@ -56,6 +56,9 @@ typedef enum {
 struct yajl_handle_t {
     const yajl_callbacks * callbacks;
     void * ctx;
+    /* Optional builder shortcut for a root container. Leave the closing token
+     * to the state machine. Return zero to resume just after the opener. */
+    unsigned int (*tryContainer)(void *ctx, const unsigned char *start, unsigned int len);
     yajl_lexer lexer;
     const char * parseError;
     /* the number of bytes consumed from the last client buffer,

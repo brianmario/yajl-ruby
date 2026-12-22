@@ -279,7 +279,9 @@ Some ideas:
 
 Measured on Ruby 4.0.10 against the bundled `json` 3.2.0 gem across standard JSON corpora (`twitter`, `citm_catalog`, `canada`, `activitypub`, `ohai`, and large numeric/string arrays), yajl-ruby matches or beats `json` on whole documents held in memory — roughly 1.0–1.4x faster at parsing and 1.15–3.8x faster at encoding on macOS (clang) and Linux (GCC), with NEON/SSE2 fast paths on arm64 and x86-64.
 
-yajl-ruby is also built for streams: it can parse from an IO in chunks as data arrives, handle several documents in one stream, encode directly to an IO or callback, and extract part of a document with `Yajl::Projector` without building the rest of it.
+For short records, `Yajl::Parser.parse` can reuse up to 128 frozen UTF-8 field names of up to 48 bytes each across calls on the same Ractor. This cache requires Ruby's Ractor-local storage API. It holds no field values, symbolized keys or transcoded keys.
+
+When parsing a stream with a callback, yajl-ruby can parse a complete object or array directly from the current read buffer. Records can still span reads, and a stream can contain multiple documents without line breaks. You can also encode directly to an IO or callback and extract part of a document with `Yajl::Projector` without building the rest of it.
 
 Performance varies by document shape, Ruby version, and compiler. The scripts in the `benchmark` directory let you compare them on your own data.
 

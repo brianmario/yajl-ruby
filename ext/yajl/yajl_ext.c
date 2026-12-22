@@ -23,16 +23,26 @@
 
 #include "yajl_ext.h"
 #include "yajl_lex.h"
+#include "yajl_parser.h"
 #include "yajl_alloc.h"
 #include "yajl_buf.h"
 #include "yajl_encode.h"
 #include "yajl_strtod.h"
 #include "api/yajl_common.h"
 #include "assert.h"
+#include <limits.h>
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_PTR_NEWKEY
+#include <ruby/ractor.h>
+#endif
 
 /* Slots in the parser's hash key cache (a power of 2), and the longest key it holds. */
 #define KEY_CACHE_SIZE 512
 #define KEY_CACHE_MAX_LEN 48
+#define STACK_PARSE_BYTES 4096
+#define STACK_PARSE_VALUES 128
+#define STACK_PARSE_DEPTH 64
+#define RECENT_KEYS_SIZE 128
+#define RECENT_KEYS_EVICTIONS 4
 
 #define YAJL_RB_TO_JSON                                                      \
  if (argc == 0) {                                                            \
@@ -490,12 +500,40 @@ YAJL_EXT_NOINLINE void yajl_alloc_key_cache(yajl_parser_wrapper * wrapper) {
 }
 
 #ifdef HAVE_RB_ENC_INTERNED_STR
-#define KEY_CACHE_SETS (KEY_CACHE_SIZE / 2)
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_PTR_NEWKEY
+/* Short records often have the same fields but arrive in separate calls.
+ * Reuse only frozen UTF-8 keys, never parsed values, symbols or transcoded
+ * strings. The Ractor owns the slots and its GVL serializes access. */
+static rb_ractor_local_key_t recent_keys;
+
+static void yajl_mark_recent_keys(void *ptr) {
+    VALUE *keys = ptr;
+    rb_gc_mark_locations(keys, keys + RECENT_KEYS_SIZE);
+}
+
+static const struct rb_ractor_local_storage_type recent_keys_type = {
+    yajl_mark_recent_keys, ruby_xfree
+};
+
+static VALUE *yajl_recent_keys(void) {
+    VALUE *keys = rb_ractor_local_storage_ptr(recent_keys);
+    if (!keys) {
+        keys = ZALLOC_N(VALUE, RECENT_KEYS_SIZE);
+        rb_ractor_local_storage_ptr_set(recent_keys, keys);
+    }
+    return keys;
+}
+#endif
 
 YAJL_EXT_NOINLINE VALUE yajl_cached_key_miss(yajl_parser_wrapper * wrapper, VALUE * slot,
                                              const char * ptr, unsigned int len) {
     VALUE key = rb_enc_interned_str(ptr, len, utf8Encoding);
     if (slot) {
+        /* Fill empty slots freely. If keys keep displacing one another,
+         * skip further probes until the next call. */
+        if (wrapper->stackOnly && slot[1] && ++wrapper->evictions >= RECENT_KEYS_EVICTIONS) {
+            wrapper->keyCache = NULL;
+        }
         slot[1] = slot[0];
         slot[0] = key;
     }
@@ -508,13 +546,25 @@ YAJL_EXT_NOINLINE VALUE yajl_cached_key_miss(yajl_parser_wrapper * wrapper, VALU
 YAJL_EXT_INLINE VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
     VALUE * slot, k0, k1;
 
-    if (RB_UNLIKELY(len > KEY_CACHE_MAX_LEN || wrapper->noKeyCache)) {
+    unsigned int sets = (wrapper->stackOnly ? RECENT_KEYS_SIZE : KEY_CACHE_SIZE) / 2;
+    if (RB_UNLIKELY(len > KEY_CACHE_MAX_LEN)) {
         return yajl_cached_key_miss(wrapper, NULL, ptr, len);
     }
     if (RB_UNLIKELY(!wrapper->keyCache)) {
-        yajl_alloc_key_cache(wrapper);
+        if (wrapper->stackOnly) {
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_PTR_NEWKEY
+            if (wrapper->evictions >= RECENT_KEYS_EVICTIONS) {
+                return yajl_cached_key_miss(wrapper, NULL, ptr, len);
+            }
+            wrapper->keyCache = yajl_recent_keys();
+#else
+            return yajl_cached_key_miss(wrapper, NULL, ptr, len);
+#endif
+        } else {
+            yajl_alloc_key_cache(wrapper);
+        }
     }
-    slot = &wrapper->keyCache[(yajl_key_hash(ptr, len) & (KEY_CACHE_SETS - 1)) * 2];
+    slot = &wrapper->keyCache[(yajl_key_hash(ptr, len) & (sets - 1)) * 2];
     k0 = slot[0];
     if (RB_LIKELY(k0 && (unsigned long)RSTRING_LEN(k0) == len && yajl_key_eq(RSTRING_PTR(k0), ptr, len))) {
         return k0;
@@ -531,7 +581,7 @@ YAJL_EXT_INLINE VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char 
 
 YAJL_EXT_NOINLINE VALUE yajl_hash_key_slow(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
     if (wrapper->symbolizeKeys) {
-        if (RB_LIKELY(len <= KEY_CACHE_MAX_LEN && !wrapper->noKeyCache)) {
+        if (RB_LIKELY(len <= KEY_CACHE_MAX_LEN && !wrapper->stackOnly)) {
             VALUE * slot, k0, k1, sym;
             if (RB_UNLIKELY(!wrapper->keyCache)) {
                 yajl_alloc_key_cache(wrapper);
@@ -589,7 +639,7 @@ static int yajl_found_hash_key(void * ctx, const unsigned char * stringVal, unsi
 
 YAJL_EXT_NOINLINE yajl_buf yajl_get_decode_buf(void * ctx) {
     yajl_parser_wrapper * wrapper = ((yajl_parser_wrapper *)ctx);
-    if (wrapper->noKeyCache) {
+    if (wrapper->stackOnly) {
         return NULL;
     }
     if (!wrapper->decodeBuf) {
@@ -619,12 +669,15 @@ static int yajl_found_end_array(void * ctx) {
 }
 
 
+static unsigned int yajl_try_container(void *ctx, const unsigned char *start, unsigned int len);
+
 /* The parser's yajl handle, made on first use. Its callbacks get the wrapper as ctx, not the parser
  * object: the handle keeps ctx between parse_chunk calls, and GC compaction can move the object. */
 static yajl_handle yajl_parser_handle(yajl_parser_wrapper * wrapper) {
     if (!wrapper->parser) {
         yajl_parser_config cfg = {wrapper->allowComments, wrapper->checkUTF8};
         wrapper->parser = yajl_alloc(&callbacks, &cfg, &rb_alloc_funcs, (void *)wrapper);
+        wrapper->parser->tryContainer = yajl_try_container;
     }
     return wrapper->parser;
 }
@@ -644,8 +697,33 @@ static yajl_handle yajl_parser_handle(yajl_parser_wrapper * wrapper) {
 #define FP_END_ARRAY(ctx) yajl_found_end_array(ctx)
 #define FP_EMPTY_MAP(ctx) yajl_found_empty_hash(ctx)
 #define FP_EMPTY_ARRAY(ctx) yajl_found_empty_array(ctx)
+#define FP_IS_MAP(ctx, d) (((yajl_parser_wrapper *)(ctx))->frames[(d) - 1].isHash)
+#define FP_VALUE_COUNT(ctx) (((yajl_parser_wrapper *)(ctx))->valuesLen)
+#define FP_DEPTH_LIMIT(ctx) (((yajl_parser_wrapper *)(ctx))->stackOnly ? ((yajl_parser_wrapper *)(ctx))->framesCapa : 4096)
+#define FP_VALUE_LIMIT(ctx) (((yajl_parser_wrapper *)(ctx))->stackOnly ? ((yajl_parser_wrapper *)(ctx))->valuesCapa : LONG_MAX)
 #define FP_GET_DECODE_BUF(ctx, fallback) yajl_get_decode_buf(ctx)
 #include "yajl_fast_parse.h"
+
+/* Build a contiguous record in place. Leave transcoding and symbol creation
+ * to the incremental parser, so an incomplete record has no such side effects.
+ * Only the normal end-map/array callback may publish the completed value. */
+static unsigned int yajl_try_container(void *ctx, const unsigned char *start, unsigned int len) {
+    yajl_parser_wrapper *w = ctx;
+    const unsigned char *close;
+    if (w->parse_complete_callback == Qnil || w->depth || w->valuesLen ||
+        w->symbolizeKeys || w->internalEncoding || !w->checkUTF8 ||
+        len < 3 || (*start != '{' && *start != '[') ||
+        !memchr(start + 1, *start == '{' ? '}' : ']', len - 1)) {
+        return 0;
+    }
+    if (yajl_fast_parse_impl(ctx, start, start + len, w->allowComments, 1, w->decodeBuf, &close)) {
+        return (unsigned int)(close - start);
+    }
+    /* The lexer is still just past the opener. Discard the speculative
+     * builder state and let it handle split tokens, deep nesting and errors. */
+    w->depth = w->valuesLen = 0;
+    return 0;
+}
 
 /* Parses a whole String in one go, for #parse with no block or callback on a parser that hasn't
  * been given input before. Returns 1 and sets *result if it could; returns 0, with the parser as it
@@ -724,13 +802,42 @@ static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE klass) {
     wrapper->allowComments = allowComments;
     wrapper->checkUTF8 = checkUTF8;
     wrapper->used = 0;
-    wrapper->noKeyCache = 0;
+    wrapper->stackOnly = 0;
     wrapper->decodeBuf = NULL;
     wrapper->objectsFound = 0;
     wrapper->symbolizeKeys = symbolizeKeys;
     wrapper->parse_complete_callback = Qnil;
     rb_obj_call_init(obj, 0, 0);
     return obj;
+}
+
+/* The fast parser checks both stack limits before emitting events. A wide
+ * or deeply nested document retries with the ordinary growable builder. */
+YAJL_EXT_NOINLINE int yajl_try_stack_parse(VALUE input, int allowComments, int checkUTF8,
+                                          int symbolizeKeys, VALUE *result) {
+    VALUE values[STACK_PARSE_VALUES];
+    yajl_builder_frame frames[STACK_PARSE_DEPTH];
+    yajl_parser_wrapper w = {0};
+
+    /* Dense arrays can fill the stack in two bytes per value. Start on
+     * the heap for larger arrays, which also benefit from a private cache. */
+    if (RSTRING_LEN(input) > 2 * STACK_PARSE_VALUES) {
+        const unsigned char *p = (const unsigned char *)RSTRING_PTR(input);
+        const unsigned char *end = p + RSTRING_LEN(input);
+        p = yajl_fp_skip(p, end, allowComments);
+        if (!p || p == end || *p != '{') return 0;
+    }
+    w.parse_complete_callback = Qnil;
+    w.values = values;
+    w.valuesCapa = STACK_PARSE_VALUES;
+    w.frames = frames;
+    w.framesCapa = STACK_PARSE_DEPTH;
+    w.internalEncoding = rb_default_internal_encoding();
+    w.symbolizeKeys = symbolizeKeys;
+    w.allowComments = allowComments;
+    w.checkUTF8 = checkUTF8;
+    w.stackOnly = 1;
+    return yajl_try_fast_parse(&w, input, result);
 }
 
 static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
@@ -758,41 +865,14 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
         }
 
         len = RSTRING_LEN(input);
-        /* Tiny JSON strings (<= 64 bytes) fit entirely on the C stack with zero heap allocations:
-         * max values <= 33 < 40 and max depth <= 64 < 68, so neither stack array can grow. */
-        if (len <= 64) {
-            VALUE stack_values[40];
-            yajl_builder_frame stack_frames[68];
-            yajl_parser_wrapper w;
-            const unsigned char * ptr = (const unsigned char *)RSTRING_PTR(input);
+        /* Retain the per-document symbol cache above the original tiny-input cutoff. */
+        if (len <= (symbolizeKeys ? 64 : STACK_PARSE_BYTES)) {
             VALUE result;
-
-            w.parse_complete_callback = Qnil;
-            w.values = stack_values;
-            w.valuesLen = 0;
-            w.valuesCapa = 40;
-            w.frames = stack_frames;
-            w.depth = 0;
-            w.framesCapa = 68;
-            w.internalEncoding = rb_default_internal_encoding();
-            w.keyCache = NULL;
-            w.objectsFound = 0;
-            w.symbolizeKeys = symbolizeKeys;
-            w.allowComments = allowComments;
-            w.checkUTF8 = checkUTF8;
-            w.used = 1;
-            w.noKeyCache = 1;
-            w.decodeBuf = NULL;
-            w.parser = NULL;
-
-            if (RB_LIKELY(yajl_fast_parse((void *)&w, ptr, ptr + len, allowComments, checkUTF8, NULL) &&
-                          w.depth == 0)) {
-                result = yajl_take_result(&w);
-                RB_GC_GUARD(input);
+            if (RB_LIKELY(yajl_try_stack_parse(input, allowComments, checkUTF8, symbolizeKeys, &result))) {
                 return result;
             }
-            RB_GC_GUARD(input);
-        } else {
+        }
+        {
             yajl_parser_wrapper * wrapper;
             VALUE parser_obj = TypedData_Make_Struct(cParser, yajl_parser_wrapper, &yajl_parser_wrapper_type, wrapper);
             VALUE result;
@@ -807,7 +887,7 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
             wrapper->allowComments = allowComments;
             wrapper->checkUTF8 = checkUTF8;
             wrapper->used = 1;
-            wrapper->noKeyCache = 0;
+            wrapper->stackOnly = 0;
             wrapper->decodeBuf = NULL;
             wrapper->objectsFound = 0;
             wrapper->symbolizeKeys = symbolizeKeys;
@@ -1808,6 +1888,9 @@ static VALUE rb_yajl_encoder_enable_json_gem_ext(VALUE klass) {
 
 /* Ruby Extension initializer */
 void Init_yajl(void) {
+#ifdef HAVE_RB_RACTOR_LOCAL_STORAGE_PTR_NEWKEY
+    recent_keys = rb_ractor_local_storage_ptr_newkey(&recent_keys_type);
+#endif
     mYajl = rb_define_module("Yajl");
 
     rb_define_const(mYajl, "MAX_DEPTH", INT2NUM(YAJL_MAX_DEPTH));

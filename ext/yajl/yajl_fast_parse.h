@@ -13,7 +13,8 @@
  *
  * Before including this file, define:
  *   FP_NULL(ctx), FP_BOOL(ctx, b), FP_NUMBER(ctx, ptr, len), FP_STRING(ctx, ptr, len),
- *   FP_KEY(ctx, ptr, len), FP_START_MAP(ctx), FP_END_MAP(ctx), FP_START_ARRAY(ctx), FP_END_ARRAY(ctx)
+ *   FP_KEY(ctx, ptr, len), FP_START_MAP(ctx), FP_END_MAP(ctx), FP_START_ARRAY(ctx), FP_END_ARRAY(ctx),
+ *   FP_IS_MAP(ctx, depth), FP_DEPTH_LIMIT(ctx), FP_VALUE_COUNT(ctx), FP_VALUE_LIMIT(ctx)
  * Optional fast hooks:
  *   FP_INT(ctx, val), FP_DOUBLE(ctx, d), FP_STRING_ASCII(ctx, ptr, len),
  *   FP_EMPTY_MAP(ctx), FP_EMPTY_ARRAY(ctx)
@@ -59,9 +60,6 @@
 #ifndef FP_GET_DECODE_BUF
 #  define FP_GET_DECODE_BUF(ctx, fallback) (fallback)
 #endif
-
-/* Deeper nesting is left to yajl, so the container stack needs no allocation. */
-#define FP_MAX_DEPTH 4096
 
 #define FP_IS_DIGIT(c) ((unsigned int)((c) - '0') < 10U)
 #define FP_IS_HEX(c) (FP_IS_DIGIT(c) || ((unsigned int)(((c) | 0x20) - 'a') < 6U))
@@ -571,6 +569,14 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
         return NULL;
     }
 
+#ifdef FP_INT
+    /* Up to 18 digits fit in a signed long long and cannot have been
+     * truncated. Only a decimal point or exponent can extend the number. */
+    if (YAJL_FP_LIKELY(digits <= 18 && (p == end || (*p != '.' && (*p | 0x20) != 'e')))) {
+        FP_INT(ctx, neg ? -(long long)mant : (long long)mant);
+        return p;
+    }
+#endif
     if (p < end && *p == '.') {
         const unsigned char * frac_start;
         isFloat = 1;
@@ -643,12 +649,6 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
         exp10 += exp_neg ? -e : e;
     }
 
-#ifdef FP_INT
-    if (!isFloat && YAJL_FP_LIKELY(digits <= 18 && !truncated)) {
-        FP_INT(ctx, neg ? -(long long)mant : (long long)mant);
-        return p;
-    }
-#endif
 #ifdef FP_DOUBLE
     if (isFloat && YAJL_FP_LIKELY(!truncated)) {
         double d;
@@ -665,18 +665,25 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
 #define FP_LITERAL(word, n)                                                             \
     (end - p >= (n) && memcmp(p, (word), (n)) == 0)
 
-/* Compiled twice with constant checkUTF8 so the common UTF-8 checking path has no dead SIMD code. */
+/* When close is supplied, the caller has already lexed a root '[' or '{'.
+ * Stop before its closing token so no top-level callback can fire speculatively.
+ * The whole-string entry points pass NULL and still require end of input. */
 YAJL_FP_INLINE int
 yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * end,
-                     int allowComments, const int checkUTF8, yajl_buf decodeBuf)
+                     int allowComments, const int checkUTF8, yajl_buf decodeBuf,
+                     const unsigned char **close)
 {
-    uint64_t isMap[FP_MAX_DEPTH / 64];
+    const long limit = FP_DEPTH_LIMIT(ctx);
+    const long valueLimit = FP_VALUE_LIMIT(ctx);
     long depth = 0;
     const unsigned char * s;
     const unsigned char * firstBs;
     int isAscii;
 
   value:
+    /* Reserve a slot before each scalar or empty container. Closing a
+     * nonempty container replaces at least one child with one value. */
+    if (YAJL_FP_UNLIKELY(FP_VALUE_COUNT(ctx) >= valueLimit)) return 0;
     p = yajl_fp_skip(p, end, allowComments);
     if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
     switch (*p) {
@@ -684,12 +691,12 @@ yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * 
             p = yajl_fp_skip(p + 1, end, allowComments);
             if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
             if (*p == '}') {
+                if (close && !depth) return 0;
                 p++;
                 FP_EMPTY_MAP(ctx);
                 goto after_value;
             }
-            if (YAJL_FP_UNLIKELY(depth >= FP_MAX_DEPTH)) return 0;
-            isMap[depth / 64] |= (uint64_t)1 << (depth % 64);
+            if (YAJL_FP_UNLIKELY(depth >= limit)) return 0;
             depth++;
             FP_START_MAP(ctx);
             goto key;
@@ -697,12 +704,12 @@ yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * 
             p = yajl_fp_skip(p + 1, end, allowComments);
             if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
             if (*p == ']') {
+                if (close && !depth) return 0;
                 p++;
                 FP_EMPTY_ARRAY(ctx);
                 goto after_value;
             }
-            if (YAJL_FP_UNLIKELY(depth >= FP_MAX_DEPTH)) return 0;
-            isMap[depth / 64] &= ~((uint64_t)1 << (depth % 64));
+            if (YAJL_FP_UNLIKELY(depth >= limit)) return 0;
             depth++;
             FP_START_ARRAY(ctx);
             goto value;
@@ -744,6 +751,7 @@ yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * 
     }
 
   key:
+    if (YAJL_FP_UNLIKELY(FP_VALUE_COUNT(ctx) >= valueLimit)) return 0;
     /* p is at a non-space byte in an open object, where a key must be. */
     if (YAJL_FP_UNLIKELY(*p != '"')) return 0;
     s = p + 1;
@@ -766,13 +774,17 @@ yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * 
     }
     p = yajl_fp_skip(p, end, allowComments);
     if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
-    if (isMap[(depth - 1) / 64] & ((uint64_t)1 << ((depth - 1) % 64))) {
+    if (FP_IS_MAP(ctx, depth)) {
         if (*p == ',') {
             p = yajl_fp_skip(p + 1, end, allowComments);
             if (YAJL_FP_UNLIKELY(!p || p >= end)) return 0;
             goto key;
         }
         if (*p == '}') {
+            if (close && depth == 1) {
+                *close = p;
+                return 1;
+            }
             p++;
             depth--;
             FP_END_MAP(ctx);
@@ -785,6 +797,10 @@ yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * 
         goto value;
     }
     if (*p == ']') {
+        if (close && depth == 1) {
+            *close = p;
+            return 1;
+        }
         p++;
         depth--;
         FP_END_ARRAY(ctx);
@@ -797,14 +813,14 @@ YAJL_FP_NOINLINE int
 yajl_fast_parse_utf8(void * ctx, const unsigned char * p, const unsigned char * end,
                      int allowComments, yajl_buf decodeBuf)
 {
-    return yajl_fast_parse_impl(ctx, p, end, allowComments, 1, decodeBuf);
+    return yajl_fast_parse_impl(ctx, p, end, allowComments, 1, decodeBuf, NULL);
 }
 
 YAJL_FP_NOINLINE int
 yajl_fast_parse_raw(void * ctx, const unsigned char * p, const unsigned char * end,
                     int allowComments, yajl_buf decodeBuf)
 {
-    return yajl_fast_parse_impl(ctx, p, end, allowComments, 0, decodeBuf);
+    return yajl_fast_parse_impl(ctx, p, end, allowComments, 0, decodeBuf, NULL);
 }
 
 /* Returns 1 if the text was one complete value and every event for it was reported, else 0. */

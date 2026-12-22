@@ -95,7 +95,8 @@ typedef struct {
     int allowComments;
     int checkUTF8;
     int used;                      /* Set once any input has been given to this parser */
-    int noKeyCache;                /* Suppresses heap keyCache allocation on tiny stack parses */
+    int stackOnly;                 /* Borrowed buffers with fixed capacities, never grown or freed */
+    int evictions;                 /* Bounds cache work on short documents with unrelated keys */
     yajl_buf decodeBuf;            /* For unescaping strings in the one-shot parser, made when first needed */
     yajl_handle parser;
 } yajl_parser_wrapper;

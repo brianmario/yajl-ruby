@@ -25,6 +25,39 @@ describe "Chunked parser" do
     @parser << '[{"abc": 123},{"def": 456}]'
   end
 
+  it "yields each completed record once across every split, including inside an escape or comment" do
+    input = %q|{"a":[1,2]}/* gap */[{"b":"\u2603"}]{}[] 3.25 {"c":"é"}|.b
+    expected = [{"a" => [1, 2]}, [{"b" => "☃"}], {}, [], 3.25, {"c" => "é"}]
+    (1...input.bytesize).each do |i|
+      values = []
+      parser = Yajl::Parser.new
+      parser.on_parse_complete = lambda { |v| values << v }
+      parser << input.byteslice(0, i)
+      parser << input.byteslice(i, input.bytesize)
+      expect(values).to eq(expected)
+    end
+  end
+
+  it "only publishes finished containers when a later record is partial or malformed" do
+    values = []
+    @parser.on_parse_complete = lambda { |v| values << v }
+    @parser << '{"a":1}{"b":[{"c":2},'
+    expect(values).to eq([{"a" => 1}])
+    expect { @parser << '3]}{"bad":[1,]}' }.to raise_error(Yajl::ParseError)
+    expect(values).to eq([{"a" => 1}, {"b" => [{"c" => 2}, 3]}])
+  end
+
+  it "stops at a callback exception before parsing the next record" do
+    seen = []
+    expect do
+      @parser.parse(StringIO.new('[1,2]{"a":3}')) do |value|
+        seen << value
+        raise "stop"
+      end
+    end.to raise_error(RuntimeError, "stop")
+    expect(seen).to eq([[1, 2]])
+  end
+
   it "should parse in two chunks" do
     expect(@callback).to receive(:call).with(@final)
     @parser << '[{"abc": 123},'

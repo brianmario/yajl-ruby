@@ -99,6 +99,7 @@ yajl_alloc(const yajl_callbacks * callbacks,
 
     hand->callbacks = callbacks;
     hand->ctx = ctx;
+    hand->tryContainer = NULL;
     hand->lexer = yajl_lex_alloc(&(hand->alloc), allowComments, validateUTF8);
     if (!hand->lexer) {
         YA_FREE(afs, hand);

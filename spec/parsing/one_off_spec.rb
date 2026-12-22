@@ -79,6 +79,38 @@ describe "One-off JSON examples" do
     expect(Yajl::Parser.parse('{"key": 1234}')).to eq({"key" => 1234})
   end
 
+  it "keeps all pending values when a small document outgrows either parser stack" do
+    [127, 128, 129].each do |n|
+      values = {"values" => Array.new(n, 0) << {"tail" => [1]}}
+      expect(Yajl::Parser.parse(Yajl.dump(values))).to eq(values)
+    end
+    [63, 64, 65].each do |n|
+      obj = n.times.each_with_object({}) { |i, h| h[i.to_s] = i }
+      expect(Yajl::Parser.parse(Yajl.dump(obj))).to eq(obj)
+      expect(Yajl::Parser.parse("[" * n + "0" + "]" * n)).to eq(n.times.inject(0) { |v, _| [v] })
+    end
+  end
+
+  it "keeps options, escaped keys and mutable values independent across small parses" do
+    input = '{"a\u0000b":"text","a\u0000c":2,"é":3,"a\u0000c":4}'
+    obj = Yajl::Parser.parse(input)
+    obj["a\0b"].replace("changed")
+    expect(Yajl::Parser.parse(input, :symbolize_keys => true)).to eq(
+      {:"a\0b" => "text", :"a\0c" => 4, :é => 3})
+    [4095, 4096, 4097].each do |len|
+      parsed = Yajl::Parser.parse(input + " " * (len - input.bytesize))
+      expect(parsed).to eq({"a\0b" => "text", "a\0c" => 4, "é" => 3})
+      expect(parsed.keys).to all(be_frozen)
+    end
+  end
+
+  it "distinguishes short integers from fractions, exponents and larger integers" do
+    input = '[0,-0,-999999999999999999,1000000000000000000,0.25,1E3,-2e-1,5]'
+    values = Yajl::Parser.parse(input)
+    expect(values).to eql([0, 0, -999999999999999999, 1000000000000000000, 0.25, 1000.0, -0.2, 5])
+    expect(Yajl::Parser.parse("-123")).to eql(-123)
+  end
+
   it "should parse using it's class method, from a string with a block" do
     output = nil
     Yajl::Parser.parse('{"key": 1234}') do |obj|

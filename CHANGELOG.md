@@ -24,7 +24,9 @@
   * add a one-shot C parser for whole-String `Yajl::Parser.parse` / `Parser#parse` without a block, with bulk array/hash construction, a per-parser interned key cache, Eisel-Lemire float parsing, and NEON/SSE2 string and whitespace scans
   * encode directly into a Ruby String buffer (for both String and streaming IO/callback output), with NEON/SSE2 string escaping, fast integer formatting, and pure C Dragonbox float formatting matching `Float#to_s`
   * implement `Yajl::Parser.parse` and `Yajl::Encoder.encode` directly in C and allocate the streaming parser handle lazily, cutting fixed per-call overhead
+  * use fixed-size stack buffers for short records and reuse up to 128 frozen UTF-8 field names per Ractor on Rubies with Ractor-local storage
 * speed up streaming parsing (`parse_chunk`, IO, and block parses) with direct-from-input lexing, NEON/SSE2 string and whitespace scans, bulk array/hash construction, and the interned key cache
+  * use the one-shot parser for complete objects and arrays in a read buffer, leaving split records and callback delivery to the incremental parser
 
 ### Behaviour changes
 * `Yajl::Parser.parse` and `Yajl::Encoder.encode` now report `-1` instead of `-2` for `Method#arity` because they are implemented in C. Both still require at least one argument
