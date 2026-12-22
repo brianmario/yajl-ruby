@@ -665,6 +665,34 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
 #define FP_LITERAL(word, n)                                                             \
     (end - p >= (n) && memcmp(p, (word), (n)) == 0)
 
+#ifdef FP_INT
+/* Read a run of small unsigned integers at the start of an array. Only
+ * commit a value when a comma proves the token is complete. The regular
+ * parser handles the first other token, the last value and the closing ']'. */
+YAJL_FP_NOINLINE const unsigned char *
+yajl_fp_array_integers(void * ctx, const unsigned char * p, const unsigned char * end,
+                       long valueLimit)
+{
+    /* Nine digits fit in a 32-bit Ruby Fixnum. Leave room to inspect the
+     * comma and the byte after it without a bounds check on each digit. */
+    while (end - p >= 11 && FP_VALUE_COUNT(ctx) < valueLimit) {
+        const unsigned char * q = p + 1;
+        unsigned int n = *p - '0';
+        if (n > 9) break;
+        if (n) {
+            while (q < p + 9 && FP_IS_DIGIT(*q)) {
+                n = n * 10 + (*q++ - '0');
+            }
+        }
+        if (*q != ',') break;
+        FP_INT(ctx, n);
+        p = q + 1;
+        if (YAJL_FP_UNLIKELY(*p == ' ')) p++;
+    }
+    return p;
+}
+#endif
+
 /* When close is supplied, the caller has already lexed a root '[' or '{'.
  * Stop before its closing token so no top-level callback can fire speculatively.
  * The whole-string entry points pass NULL and still require end of input. */
@@ -712,6 +740,9 @@ yajl_fast_parse_impl(void * ctx, const unsigned char * p, const unsigned char * 
             if (YAJL_FP_UNLIKELY(depth >= limit)) return 0;
             depth++;
             FP_START_ARRAY(ctx);
+#ifdef FP_INT
+            if (FP_IS_DIGIT(*p)) p = yajl_fp_array_integers(ctx, p, end, valueLimit);
+#endif
             goto value;
         case '"':
             s = p + 1;

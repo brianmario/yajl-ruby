@@ -128,6 +128,22 @@ describe "One-off JSON examples" do
     expect(Yajl::Parser.parse("-123")).to eql(-123)
   end
 
+  it "resumes normal parsing after a run of small array integers" do
+    prefix = '[0, 1,999999999,'
+    {'1000000000' => 1000000000, '-2' => -2, '3.5' => 3.5, '4e2' => 400.0,
+     '/* next */5' => 5, '[6,7]' => [6, 7], 'null' => nil}.each do |token, value|
+      input = prefix + token + ',8,9,10,11,12]'
+      expect(Yajl::Parser.parse(input)).to eql([0, 1, 999999999, value, 8, 9, 10, 11, 12])
+    end
+  end
+
+  it "rejects malformed numbers and missing values after array integers" do
+    ['01', '1e', '1.', '', '+1'].each do |token|
+      expect { Yajl::Parser.parse("[1,2,#{token},3,4,5,6,7,8]") }.to raise_error(Yajl::ParseError)
+    end
+    expect { Yajl::Parser.parse('[999999999,]') }.to raise_error(Yajl::ParseError)
+  end
+
   it "should parse using it's class method, from a string with a block" do
     output = nil
     Yajl::Parser.parse('{"key": 1234}') do |obj|

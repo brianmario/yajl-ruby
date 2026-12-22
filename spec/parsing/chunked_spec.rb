@@ -26,8 +26,8 @@ describe "Chunked parser" do
   end
 
   it "yields each completed record once across every split, including inside an escape or comment" do
-    input = %q|{"a":[1,2]}/* gap */[{"b":"\u2603"}]{}[] 3.25 {"c":"é"}|.b
-    expected = [{"a" => [1, 2]}, [{"b" => "☃"}], {}, [], 3.25, {"c" => "é"}]
+    input = %q|{"a":[1,2, 999999999,0,3.5]}/* gap */[{"b":"\u2603"}]{}[] 3.25 {"c":"é"}|.b
+    expected = [{"a" => [1, 2, 999999999, 0, 3.5]}, [{"b" => "☃"}], {}, [], 3.25, {"c" => "é"}]
     (1...input.bytesize).each do |i|
       values = []
       parser = Yajl::Parser.new
