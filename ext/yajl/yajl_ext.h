@@ -36,7 +36,7 @@ static rb_encoding *utf8Encoding;
 static VALUE cStandardError, cParseError, cEncodeError, mYajl, cParser, cProjector, cEncoder;
 static ID intern_io_read, intern_call, intern_keys, intern_to_s,
             intern_to_json, intern_has_key, intern_to_sym, intern_as_json,
-            intern_write, intern_new, intern_encode, intern_parse;
+            intern_write, intern_flatten_bang, intern_new, intern_encode, intern_parse;
 static ID sym_allow_comments, sym_check_utf8, sym_pretty, sym_indent, sym_terminator, sym_symbolize_keys, sym_symbolize_names, sym_html_safe, sym_entities;
 
 static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;

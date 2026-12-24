@@ -1573,16 +1573,33 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
     return obj;
 }
 
-static void yajl_encoder_extract_args(VALUE arg, VALUE *opts, VALUE *io) {
-    if (RB_TYPE_P(arg, T_ARRAY)) {
-        long i, n = RARRAY_LEN(arg);
-        for (i = 0; i < n; i++) {
-            yajl_encoder_extract_args(RARRAY_AREF(arg, i), opts, io);
-        }
-    } else if (rb_obj_is_kind_of(arg, rb_cHash)) {
+static void yajl_encoder_set_arg(VALUE arg, VALUE *opts, VALUE *io) {
+    if (RB_TYPE_P(arg, T_HASH)) {
         *opts = arg;
     } else if (rb_respond_to(arg, intern_write)) {
         *io = arg;
+    }
+}
+
+static void yajl_encoder_extract_arg(VALUE arg, VALUE *opts, VALUE *io) {
+    VALUE array;
+    if (CLASS_OF(arg) == rb_cHash) {
+        *opts = arg;
+        return;
+    }
+
+    /* The 1.4 wrapper called args.flatten!, including implicit to_ary
+     * conversions. Let Ruby handle nested arrays on a private copy. */
+    array = rb_check_array_type(arg);
+    if (NIL_P(array)) {
+        yajl_encoder_set_arg(arg, opts, io);
+    } else {
+        VALUE flat = rb_ary_new_from_args(1, array);
+        long i;
+        rb_funcall(flat, intern_flatten_bang, 0);
+        for (i = 0; i < RARRAY_LEN(flat); i++) {
+            yajl_encoder_set_arg(RARRAY_AREF(flat, i), opts, io);
+        }
     }
 }
 
@@ -1603,12 +1620,16 @@ static VALUE rb_yajl_encoder_s_encode(int argc, VALUE * argv, VALUE klass) {
         return yajl_encode_direct(obj, 0, indent, indent_len, 0, 0, Qnil, Qnil, Qnil);
     }
 
-    if (argc == 2 && RB_TYPE_P(argv[1], T_HASH)) {
-        opts = argv[1];
+    if (argc == 2 && RB_TYPE_P(argv[1], T_ARRAY)) {
+        /* Yajl.dump already packs its arguments into an array. */
+        long i;
+        for (i = 0; i < RARRAY_LEN(argv[1]); i++) {
+            yajl_encoder_extract_arg(RARRAY_AREF(argv[1], i), &opts, &io);
+        }
     } else if (argc > 1) {
         int i;
         for (i = 1; i < argc; i++) {
-            yajl_encoder_extract_args(argv[i], &opts, &io);
+            yajl_encoder_extract_arg(argv[i], &opts, &io);
         }
     }
 
@@ -1931,6 +1952,7 @@ void Init_yajl(void) {
     intern_has_key = rb_intern("has_key?");
     intern_as_json = rb_intern("as_json");
     intern_write = rb_intern("write");
+    intern_flatten_bang = rb_intern("flatten!");
     intern_new = rb_intern("new");
     intern_encode = rb_intern("encode");
     intern_parse = rb_intern("parse");

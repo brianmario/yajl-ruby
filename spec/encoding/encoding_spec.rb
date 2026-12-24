@@ -107,6 +107,30 @@ describe "Yajl JSON encoder" do
     expect(encoder.encode([1])).to eq("[1]\n")
   end
 
+  it "accepts an IO and options supplied through to_ary" do
+    output = StringIO.new
+    args = Object.new
+    args.define_singleton_method(:to_ary) { [[output], {terminator: "\n"}] }
+
+    expect(Yajl::Encoder.encode([1], args)).to be_nil
+    expect(output.string).to eq("[1]\n")
+  end
+
+  it "uses the last options in nested argument arrays without modifying the caller's array" do
+    args = Object.new
+    args.define_singleton_method(:to_ary) { [{terminator: "!"}] }
+    options = [{terminator: "?"}, [args]].freeze
+
+    expect(Yajl.dump([1], options)).to eq("[1]!")
+  end
+
+  it "raises TypeError when to_ary returns a non-array" do
+    args = Object.new
+    args.define_singleton_method(:to_ary) { "invalid" }
+
+    expect { Yajl::Encoder.encode([1], args) }.to raise_error(TypeError)
+  end
+
   it "should encode with :pretty turned on and a single space indent, to an IO" do
     output = "{\n \"foo\": 1234\n}"
     obj = {:foo => 1234}
