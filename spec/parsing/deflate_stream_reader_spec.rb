@@ -2,6 +2,17 @@ require File.expand_path(File.dirname(__FILE__) + '/../spec_helper.rb')
 require 'yajl/deflate'
 
 describe Yajl::Deflate::StreamReader do
+  it "reads each compressed chunk once when no output buffer is supplied" do
+    json = '{"a":"雪"}'
+    reader = described_class.new(StringIO.new(Zlib::Deflate.deflate(json)), Zlib::MAX_WBITS)
+    begin
+      expect(reader.read(0)).to eq("")
+      expect(reader.read).to eq(json.b)
+    ensure
+      reader.close
+    end
+  end
+
   describe ".parse" do
     let(:json) { '{"a":1}' }
     let(:zlib_stream) { Zlib::Deflate.deflate(json) }
@@ -15,6 +26,18 @@ describe Yajl::Deflate::StreamReader do
       ensure
         deflate.close
       end
+    end
+
+    it "keeps reading when a compressed chunk has not produced any JSON bytes yet" do
+      expect(described_class.parse(zlib_stream, {}, 1)).to eq("a" => 1)
+      expect(described_class.parse(raw_stream, {deflate_options: -Zlib::MAX_WBITS}, 1)).to eq("a" => 1)
+    end
+
+    it "delivers complete records even when the zlib header spans reads" do
+      records = []
+      stream = StringIO.new(Zlib::Deflate.deflate(json * 2))
+      described_class.parse(stream, {symbolize_keys: true}, 2) { |value| records << value }
+      expect(records).to eq([{a: 1}, {a: 1}])
     end
 
     context "with a String input and an Integer options argument" do

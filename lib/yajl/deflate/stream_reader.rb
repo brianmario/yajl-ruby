@@ -14,15 +14,16 @@ module Yajl
 
       # A helper method to allow use similar to IO#read
       def read(len=nil, buffer=nil)
-        if val = @io.read(len)
-          unless buffer.nil?
-            buffer.replace(inflate(val))
-            return buffer
-          end
-          inflate(@io.read(len))
-        else
-          nil
+        return buffer ? buffer.replace("".b) : "".b if len == 0
+
+        # The parser treats an empty read as EOF. A zlib header or a partial
+        # compressed block can consume input without producing any output.
+        while (chunk = @io.read(len)) && !chunk.empty?
+          data = inflate(chunk)
+          next if data.empty?
+          return buffer ? buffer.replace(data) : data
         end
+        nil
       end
 
       # Helper method for one-off parsing from a deflate-compressed stream

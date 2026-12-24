@@ -17,6 +17,7 @@
 * fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` (#63)
 * fix `Yajl.load(ARGF)`, and other IOs that return an empty string at EOF, hanging forever (#224)
 * fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
+* fix `Yajl::Deflate::StreamReader#read` skipping compressed data when called without an output buffer
 * add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
 
 ### Performance
