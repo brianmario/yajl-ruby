@@ -27,6 +27,7 @@
 #include "yajl_buf.h"
 #include "yajl_encode.h"
 #include "yajl_swar.h"
+#include "yajl_utf8.h"
 #ifdef FP_DOUBLE
 #include "yajl_strtod.h"
 #endif
@@ -336,22 +337,10 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, const int che
         } else if (c < 0x20) {
             return NULL;
         } else if (c >= 0x80 && checkUTF8) {
-            /* Consume consecutive multibyte UTF-8 chars tightly without restarting SIMD per char. */
             *isAscii = 0;
-            do {
-                long n;
-                if ((c >> 5) == 0x6) n = 2;
-                else if ((c >> 4) == 0x0e) n = 3;
-                else if ((c >> 3) == 0x1e) n = 4;
-                else return NULL;
-                if (end - p < n || (p[1] >> 6) != 0x2 ||
-                    (n > 2 && (p[2] >> 6) != 0x2) || (n > 3 && (p[3] >> 6) != 0x2)) {
-                    return NULL;
-                }
-                p += n;
-                if (p >= end) return NULL;
-                c = *p;
-            } while (c >= 0x80);
+            p = yajl_utf8_run(p, end);
+            if (p >= end || *p >= 0x80) return NULL;
+            c = *p;
             if (c == '"') return p;
             if (c == '\\' || c < 0x20) goto handle_byte;
             p++;

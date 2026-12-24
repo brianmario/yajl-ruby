@@ -32,6 +32,7 @@
 
 #include "yajl_lex.h"
 #include "yajl_swar.h"
+#include "yajl_utf8.h"
 #include "yajl_buf.h"
 
 #include <stdlib.h>
@@ -313,12 +314,13 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
     yajl_tok tok = yajl_tok_error;
     int hasEscapes = 0;
     const unsigned char stopMask = lexer->validateUTF8 ? (STR_STOP | STR_HIGH) : STR_STOP;
+    const unsigned int prefixLen = useBuf ? yajl_buf_len(lexer->buf) : 0;
 
     for (;;) {
 		unsigned char curChar;
 
-        /* Skip plain bytes, which the checks below would all accept. */
-        if (!useBuf) {
+        /* Once the buffered prefix is consumed we can scan the new bytes directly. */
+        if (!useBuf || lexer->bufOff == prefixLen) {
             for (;;) {
 #ifdef YAJL_NEON
                 if (stopMask & STR_HIGH) {
@@ -419,20 +421,12 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
                 while (*offset < jsonTextLen && !(stringScanTable[jsonText[*offset]] & stopMask)) {
                     (*offset)++;
                 }
-                /* Accept whole well-formed multibyte chars here, by yajl_lex_utf8_char's rules. Anything
-                 * else, including a char cut off by the end of the text, is left to the code below. */
+                /* Leave incomplete and invalid characters for yajl_lex_utf8_char. */
                 if (*offset < jsonTextLen && (stopMask & STR_HIGH) && jsonText[*offset] >= 0x80) {
                     const unsigned char * c = jsonText + *offset;
-                    unsigned int avail = jsonTextLen - *offset, n;
-                    if ((c[0] >> 5) == 0x6) n = 2;
-                    else if ((c[0] >> 4) == 0x0e) n = 3;
-                    else if ((c[0] >> 3) == 0x1e) n = 4;
-                    else break;
-                    if (avail < n || (c[1] >> 6) != 0x2 ||
-                        (n > 2 && (c[2] >> 6) != 0x2) || (n > 3 && (c[3] >> 6) != 0x2)) {
-                        break;
-                    }
-                    *offset += n;
+                    const unsigned char *next = yajl_utf8_run(c, jsonText + jsonTextLen);
+                    if (next == c) break;
+                    *offset += (unsigned int)(next - c);
                     continue;
                 }
                 break;

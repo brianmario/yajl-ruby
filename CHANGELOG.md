@@ -20,6 +20,7 @@
 * add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
 
 ### Performance
+* speed up UTF-8 checks in strings and object keys with NEON and SSE2 while keeping the existing validation rules
 * speed up parsing and encoding by ~3-6x over 1.4.x on whole documents, matching or beating `json` 3.2.0 on Ruby 4.0.10:
   * add a one-shot C parser for whole-String `Yajl::Parser.parse` / `Parser#parse` without a block, with bulk array/hash construction, a per-parser interned key cache, Eisel-Lemire float parsing, and NEON/SSE2 string and whitespace scans
   * encode directly into a Ruby String buffer (for both String and streaming IO/callback output), with NEON/SSE2 string escaping, fast integer formatting, and pure C Dragonbox float formatting matching `Float#to_s`
