@@ -190,6 +190,7 @@ YAJL_ENC_NOINLINE void yajl_enc_flush_chunk(yajl_enc_ctx *ctx)
 
 static inline void yajl_enc_maybe_flush(yajl_enc_ctx *ctx)
 {
+    if (ctx->io == Qnil && ctx->on_progress == Qnil) return;
     if (RB_UNLIKELY((size_t)(ctx->ptr - ctx->buf) >= WRITE_BUFSIZE)) {
         yajl_enc_flush_chunk(ctx);
     }
@@ -829,9 +830,7 @@ static int yajl_enc_hash_full_i(VALUE key, VALUE val, VALUE arg)
     yajl_enc_hash_iter *it = (yajl_enc_hash_iter *)arg;
     yajl_enc_ctx *ctx = it->ctx;
 
-    if (ctx->io != Qnil || ctx->on_progress != Qnil) {
-        yajl_enc_maybe_flush(ctx);
-    }
+    yajl_enc_maybe_flush(ctx);
 
     if (!it->first) {
         yajl_enc_ensure(ctx, 2);
@@ -851,6 +850,8 @@ static int yajl_enc_hash_full_i(VALUE key, VALUE val, VALUE arg)
         yajl_enc_non_string_key(ctx, key, ctx->html_safe ? 1 : 0);
     }
 
+    /* As in 1.4, flush before the separator that starts the next value. */
+    yajl_enc_maybe_flush(ctx);
     yajl_enc_ensure(ctx, 2);
     *ctx->ptr++ = ':';
     if (ctx->pretty) *ctx->ptr++ = ' ';
@@ -861,10 +862,6 @@ static int yajl_enc_hash_full_i(VALUE key, VALUE val, VALUE arg)
 
 static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
 {
-    if (ctx->io != Qnil || ctx->on_progress != Qnil) {
-        yajl_enc_maybe_flush(ctx);
-    }
-
     switch (TYPE(obj)) {
         case T_HASH: {
             if (RB_UNLIKELY(++ctx->depth >= YAJL_MAX_DEPTH)) {
@@ -898,6 +895,9 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
             *ctx->ptr++ = '[';
             if (ctx->pretty) *ctx->ptr++ = '\n';
             for (idx = 0; idx < RARRAY_LEN(obj); idx++) {
+                /* A flush can call Ruby code that resizes the array. */
+                VALUE item = RARRAY_AREF(obj, idx);
+                yajl_enc_maybe_flush(ctx);
                 if (idx > 0) {
                     yajl_enc_ensure(ctx, 2);
                     *ctx->ptr++ = ',';
@@ -906,7 +906,7 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
                 if (ctx->pretty) {
                     yajl_enc_write_indent(ctx, ctx->depth);
                 }
-                yajl_enc_value_full(ctx, RARRAY_AREF(obj, idx));
+                yajl_enc_value_full(ctx, item);
             }
             ctx->depth--;
             if (ctx->pretty) {

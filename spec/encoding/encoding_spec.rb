@@ -131,6 +131,18 @@ describe "Yajl JSON encoder" do
     expect { Yajl::Encoder.encode([1], args) }.to raise_error(TypeError)
   end
 
+  it "keeps a comma or colon with its following value at the streaming buffer limit" do
+    # The opening bracket or brace and the quoted string take 8,191 bytes.
+    # Flushing after the separator would split two non-ASCII strings into
+    # incompatible binary and UTF-8 chunks.
+    text = "é" + "a" * 8186
+    [[text, "東京"], {text => "東京"}].each do |object|
+      chunks = []
+      Yajl::Encoder.encode(object) { |chunk| chunks << chunk }
+      expect(chunks.join).to eq(Yajl::Encoder.encode(object))
+    end
+  end
+
   it "should encode with :pretty turned on and a single space indent, to an IO" do
     output = "{\n \"foo\": 1234\n}"
     obj = {:foo => 1234}
