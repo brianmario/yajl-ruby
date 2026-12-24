@@ -32,6 +32,7 @@
 
 ### Behaviour changes
 * `Yajl::Parser.parse` and `Yajl::Encoder.encode` now report `-1` instead of `-2` for `Method#arity` because they are implemented in C. Both still require at least one argument
+* `Yajl::Parser.parse` on a String without a block and `Yajl::Encoder.encode` can bypass `.new` and the corresponding instance method. The parser can also call `.new` without arguments when options are omitted. Subclass calls still pass an options hash to `.new` and call the instance method
 * parsing more than one number with no block or `on_parse_complete` now raises the same error as any other value. `Yajl::Parser.parse("1 2 ")` used to silently return `1`
 * deprecation warnings now go to stderr rather than stdout
 * `yajl/json_gem` now prints a deprecation warning
