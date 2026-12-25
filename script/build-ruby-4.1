@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Release-day fallback for GitHub runners that still resolve 4.1 to a preview.
+set -euo pipefail
+
+cd "$RUNNER_TEMP"
+curl -fsSL --retry 3 https://cache.ruby-lang.org/pub/ruby/4.1/ruby-4.1.0.tar.gz -o ruby-4.1.0.tar.gz
+echo '26d71377347b7d8c608b562684ebdcd052737586da1b0891c4766ec65a6be2d3  ruby-4.1.0.tar.gz' | shasum -a 256 -c -
+tar xzf ruby-4.1.0.tar.gz
+cd ruby-4.1.0
+
+options=(--prefix="$RUNNER_TEMP/ruby-4.1" --disable-install-doc --disable-yjit --disable-zjit)
+if [[ "$RUNNER_OS" == macOS ]]; then
+  brew list --versions libyaml >/dev/null || brew install libyaml
+  options+=(--with-openssl-dir="$(brew --prefix openssl@3)" --with-libyaml-dir="$(brew --prefix libyaml)")
+elif ! pkg-config --exists yaml-0.1 openssl zlib; then
+  sudo apt-get update
+  sudo apt-get install -y libyaml-dev libssl-dev zlib1g-dev
+fi
+./configure "${options[@]}"
+make -j"$(getconf _NPROCESSORS_ONLN)"
+make install
