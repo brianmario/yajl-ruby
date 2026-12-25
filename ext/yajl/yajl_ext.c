@@ -741,28 +741,30 @@ static unsigned int yajl_try_container(void *ctx, const unsigned char *start, un
 }
 
 /* Parses a whole String in one go, for #parse with no block or callback on a parser that hasn't
- * been given input before. Returns 1 and sets *result if it could; returns 0, with the parser as it
- * was, for the caller to parse the String with yajl, which reports any error as it always has. */
-static int yajl_try_fast_parse(yajl_parser_wrapper * wrapper, VALUE input, VALUE * result) {
+ * been given input before. Returns Qundef if it couldn't, with the parser as it was, for the caller
+ * to parse the String with yajl, which reports any error as it always has.
+ *
+ * It returns the result rather than setting it through a pointer: the caller's variable would need a
+ * place on the C stack, where the GC would find the last call's result and keep it alive. */
+static VALUE yajl_try_fast_parse(yajl_parser_wrapper * wrapper, VALUE input) {
     const unsigned char * ptr = (const unsigned char *)RSTRING_PTR(input);
     long len = RSTRING_LEN(input);
     int ok;
 
     if ((unsigned long)len > UINT_MAX) {
-        return 0;
+        return Qundef;
     }
     ok = yajl_fast_parse((void *)wrapper, ptr, ptr + len, wrapper->allowComments, wrapper->checkUTF8,
                          wrapper->decodeBuf);
     RB_GC_GUARD(input);
     if (ok && wrapper->depth == 0) {
-        *result = yajl_take_result(wrapper);
-        return 1;
+        return yajl_take_result(wrapper);
     }
     /* A fresh parser starts with all of these at zero. */
     wrapper->valuesLen = 0;
     wrapper->depth = 0;
     wrapper->objectsFound = 0;
-    return 0;
+    return Qundef;
 }
 
 /* Ruby Interface */
@@ -828,8 +830,8 @@ static VALUE rb_yajl_parser_new(int argc, VALUE * argv, VALUE klass) {
 
 /* The fast parser checks both stack limits before emitting events. A wide
  * or deeply nested document retries with the ordinary growable builder. */
-YAJL_EXT_NOINLINE int yajl_try_stack_parse(VALUE input, int allowComments, int checkUTF8,
-                                          int symbolizeKeys, VALUE *result) {
+YAJL_EXT_NOINLINE VALUE yajl_try_stack_parse(VALUE input, int allowComments, int checkUTF8,
+                                            int symbolizeKeys) {
     VALUE values[STACK_PARSE_VALUES];
     yajl_builder_frame frames[STACK_PARSE_DEPTH];
     yajl_parser_wrapper w = {0};
@@ -840,7 +842,7 @@ YAJL_EXT_NOINLINE int yajl_try_stack_parse(VALUE input, int allowComments, int c
         const unsigned char *p = (const unsigned char *)RSTRING_PTR(input);
         const unsigned char *end = p + RSTRING_LEN(input);
         p = yajl_fp_skip(p, end, allowComments);
-        if (!p || p == end || *p != '{') return 0;
+        if (!p || p == end || *p != '{') return Qundef;
     }
     w.parse_complete_callback = Qnil;
     w.values = values;
@@ -852,7 +854,7 @@ YAJL_EXT_NOINLINE int yajl_try_stack_parse(VALUE input, int allowComments, int c
     w.allowComments = allowComments;
     w.checkUTF8 = checkUTF8;
     w.stackOnly = 1;
-    return yajl_try_fast_parse(&w, input, result);
+    return yajl_try_fast_parse(&w, input);
 }
 
 static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
@@ -882,8 +884,8 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
         len = RSTRING_LEN(input);
         /* Retain the per-document symbol cache above the original tiny-input cutoff. */
         if (len <= (symbolizeKeys ? 64 : STACK_PARSE_BYTES)) {
-            VALUE result;
-            if (RB_LIKELY(yajl_try_stack_parse(input, allowComments, checkUTF8, symbolizeKeys, &result))) {
+            VALUE result = yajl_try_stack_parse(input, allowComments, checkUTF8, symbolizeKeys);
+            if (RB_LIKELY(result != Qundef)) {
                 return result;
             }
         }
@@ -908,7 +910,8 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
             wrapper->symbolizeKeys = symbolizeKeys;
             wrapper->parse_complete_callback = Qnil;
 
-            if (RB_LIKELY(yajl_try_fast_parse(wrapper, input, &result))) {
+            result = yajl_try_fast_parse(wrapper, input);
+            if (RB_LIKELY(result != Qundef)) {
                 yajl_release_buffers(wrapper);
                 RB_GC_GUARD(parser_obj);
                 return result;
@@ -1000,7 +1003,8 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
         if (wrapper->parse_complete_callback == Qnil && !wrapper->used) {
             VALUE result;
             wrapper->used = 1;
-            if (yajl_try_fast_parse(wrapper, input, &result)) {
+            result = yajl_try_fast_parse(wrapper, input);
+            if (result != Qundef) {
                 return result;
             }
         }
