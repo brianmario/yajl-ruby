@@ -314,12 +314,27 @@ void yajl_parser_wrapper_mark(void * wrapper) {
     }
 }
 
+/* Frees the buffers of a parser that has returned its result and won't be used again. Left to the
+ * GC they'd pile up until the next sweep, and every call would take fresh memory from malloc. */
+static void yajl_release_buffers(yajl_parser_wrapper * wrapper) {
+    xfree(wrapper->values);
+    wrapper->values = NULL;
+    wrapper->valuesLen = wrapper->valuesCapa = 0;
+    xfree(wrapper->frames);
+    wrapper->frames = NULL;
+    wrapper->depth = wrapper->framesCapa = 0;
+    xfree(wrapper->keyCache);
+    wrapper->keyCache = NULL;
+}
+
 static const rb_data_type_t yajl_parser_wrapper_type = {
     "YAJL::Parser",
     {
         yajl_parser_wrapper_mark,
         yajl_parser_wrapper_free,
-    }
+    },
+    NULL, NULL,
+    RUBY_TYPED_FREE_IMMEDIATELY /* yajl_parser_wrapper_free only frees memory */
 };
 
 void yajl_parse_chunk(const unsigned char * chunk, unsigned int len, yajl_handle parser) {
@@ -894,6 +909,7 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
             wrapper->parse_complete_callback = Qnil;
 
             if (RB_LIKELY(yajl_try_fast_parse(wrapper, input, &result))) {
+                yajl_release_buffers(wrapper);
                 RB_GC_GUARD(parser_obj);
                 return result;
             }
