@@ -158,6 +158,31 @@ describe "One-off JSON examples" do
     expect(Yajl::Parser.parse("{\"id\": 1046289770033519442869495707521600000000}")).to eql({"id" => 1046289770033519442869495707521600000000})
   end
 
+  it "should parse floats with any number of digits as Float() does" do
+    digits = "1234567890987654321012345"
+    ["", "0", "00"].each do |zeros|
+      ["0", "7", "65", "123456789012"].each do |int|
+        (1..digits.size).each do |n|
+          ["", "e5", "E-7"].each do |exp|
+            text = "-#{int}.#{zeros}#{digits[0, n]}#{exp}"
+            expect(Yajl::Parser.parse("[#{text}]")).to eql([Float(text)])
+            expect(Yajl::Parser.parse(text)).to eql(Float(text))
+          end
+        end
+      end
+    end
+  end
+
+  it "should reject a stray character at any place in a fraction" do
+    (0..16).each do |i|
+      ["/", ":", "x", "-", "."].each do |char|
+        text = "1.12345678901234567"
+        text[2 + i] = char
+        expect { Yajl::Parser.parse("[#{text}]") }.to raise_error(Yajl::ParseError)
+      end
+    end
+  end
+
   describe "streams of numbers" do
     it "should yield every number" do
       results = []
