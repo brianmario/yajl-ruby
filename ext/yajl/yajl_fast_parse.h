@@ -519,6 +519,19 @@ YAJL_FP_INLINE uint32_t yajl_fp_parse_8digits(uint64_t v)
     v = (v * 10ULL) + (v >> 8);
     return (uint32_t)((((v & mask) * mul1) + (((v >> 16) & mask) * mul2)) >> 32);
 }
+
+YAJL_FP_INLINE int yajl_fp_is_4digits(uint32_t v)
+{
+    return ((v & UINT32_C(0xF0F0F0F0)) == UINT32_C(0x30303030)) &&
+           (((v + UINT32_C(0x06060606)) & UINT32_C(0xF0F0F0F0)) == UINT32_C(0x30303030));
+}
+
+YAJL_FP_INLINE uint32_t yajl_fp_parse_4digits(uint32_t v)
+{
+    v -= UINT32_C(0x30303030);
+    v = (v * 10U) + (v >> 8);
+    return ((v & 0xFFU) * 100U) + ((v >> 16) & 0xFFU);
+}
 #endif
 
 /* Scans and parses a number in one pass by yajl's grammar. Emits FP_INT / FP_DOUBLE when
@@ -591,6 +604,16 @@ yajl_fp_number(void * ctx, const unsigned char * p, const unsigned char * end)
                 digits += 8;
                 exp10 -= 8;
                 p += 8;
+            }
+        }
+        if (end - p >= 4 && digits <= 15 && digits > 0) {
+            uint32_t w;
+            memcpy(&w, p, sizeof(w));
+            if (yajl_fp_is_4digits(w)) {
+                mant = mant * UINT64_C(10000) + yajl_fp_parse_4digits(w);
+                digits += 4;
+                exp10 -= 4;
+                p += 4;
             }
         }
 #endif
