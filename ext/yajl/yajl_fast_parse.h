@@ -334,6 +334,8 @@ yajl_fp_string(const unsigned char * p, const unsigned char * end, const int che
                 return NULL;
             }
             *isAscii = 0;
+            /* Escapes come in runs and often end a string: look before scanning a whole block. */
+            if (p < end && (*p == '\\' || *p == '"')) goto handle_byte;
         } else if (c < 0x20) {
             return NULL;
         } else if (c >= 0x80 && checkUTF8) {
@@ -453,6 +455,7 @@ yajl_fp_decode_and_emit(void * ctx, const unsigned char * s, const unsigned char
                 default:
                     return 0;
             }
+            if (p < e && *p == '\\') goto decode_escape;
         }
 #ifdef YAJL_NEON
         while (e - p >= 16) {
