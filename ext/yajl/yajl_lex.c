@@ -887,7 +887,13 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
     yajl_tok tok;
 
     if (lexer->bufInUse) {
-        tok = yajl_lex_lex_impl(lexer, jsonText, jsonTextLen, &off, outBuf, outLen, 1);
+        /* unreadChar needs the offset to be 0 while it's reading the buffer. It is when a new chunk
+         * finishes the last one's token, but not after a callback has parsed other input that
+         * stopped partway through a token. */
+        unsigned int start = off;
+        off = 0;
+        tok = yajl_lex_lex_impl(lexer, jsonText + start, jsonTextLen - start, &off, outBuf, outLen, 1);
+        off += start;
     } else {
         tok = yajl_lex_lex_impl(lexer, jsonText, jsonTextLen, &off, outBuf, outLen, 0);
     }

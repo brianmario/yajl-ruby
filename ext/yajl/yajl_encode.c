@@ -158,8 +158,13 @@ yajl_string_encode_impl(const yajl_print_t print,
                           break;
                       }
                   }
+                  /* Any other 0xe2 is a lead byte for a character we pass through, unless the
+                   * string isn't UTF-8. */
+                  if (len - end < 3 || (str[end + 1] & 0xC0) != 0x80 || (str[end + 2] & 0xC0) != 0x80) {
+                      CharToHex(str[end], hexBuf + 4);
+                      escaped = hexBuf;
+                  }
               }
-              /* Any other 0xe2 is a lead byte for a character we pass through. */
               break;
             case '<':
             case '>':

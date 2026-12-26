@@ -28,15 +28,16 @@
 #include <ruby.h>
 
 #include <ruby/encoding.h>
+#include <ruby/version.h>
 static rb_encoding *utf8Encoding;
 
 #define READ_BUFSIZE 8192
 #define WRITE_BUFSIZE 8192
 
-static VALUE cStandardError, cParseError, cEncodeError, mYajl, cParser, cProjector, cEncoder;
+static VALUE cStandardError, cParseError, cEncodeError, mYajl, cParser, cProjector, cEncoder, cArgf;
 static ID intern_io_read, intern_call, intern_keys, intern_to_s,
             intern_to_json, intern_has_key, intern_to_sym, intern_as_json,
-            intern_write, intern_flatten_bang, intern_new, intern_encode, intern_parse;
+            intern_write, intern_flatten_bang, intern_new, intern_encode, intern_parse, intern_initialize;
 static ID sym_allow_comments, sym_check_utf8, sym_pretty, sym_indent, sym_terminator, sym_symbolize_keys, sym_symbolize_names, sym_html_safe, sym_entities;
 
 static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;
@@ -45,7 +46,8 @@ static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;
 #define GetEncoder(obj, sval) TypedData_Get_Struct(obj, yajl_encoder_wrapper, &yajl_encoder_wrapper_type, sval)
 
 static VALUE yajl_encode_direct(VALUE obj, int pretty, const char *indent, size_t indent_len,
-                                int html_safe, VALUE terminator, VALUE io, VALUE on_progress, VALUE blk);
+                                int html_safe, VALUE terminator, VALUE io, const VALUE *on_progress, VALUE blk);
+static VALUE yajl_encode_plain(VALUE obj);
 static void yajl_parse_chunk(const unsigned char * chunk, unsigned int len, yajl_handle parser);
 
 static int yajl_found_null(void * ctx);
@@ -88,9 +90,12 @@ typedef struct {
     yajl_builder_frame *frames;
     long depth;
     long framesCapa;
+    int nestedArrayLevel;          /* These two are for 1.4's builder, see yajl_compat_value */
+    int nestedHashLevel;
+    int interrupted;               /* Above zero during a callback, and for good once one raises or parses more input */
     rb_encoding *internalEncoding; /* Encoding.default_internal when the current parse started */
     VALUE *keyCache;               /* Recent interned hash keys, by a hash of their bytes. Marked by the GC. */
-    int objectsFound;
+    int objectsFound;              /* Values completed with no callback, not counting numbers */
     int symbolizeKeys;
     int allowComments;
     int checkUTF8;

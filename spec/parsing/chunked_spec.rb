@@ -1,4 +1,5 @@
 require File.expand_path(File.dirname(__FILE__) + '/../spec_helper.rb')
+require 'open3'
 
 describe "Chunked parser" do
   before(:all) do
@@ -125,6 +126,72 @@ describe "Chunked parser" do
     expect {
       @parser.parse(json)
     }.to raise_error(Yajl::ParseError)
+  end
+
+  ['"s"', 'null', 'true', '7 '].each do |json|
+    it "should let a callback feed its own parser when given #{json}" do
+      first = Yajl::Parser.parse(json)
+      values = []
+      parser = Yajl::Parser.new
+      parser.on_parse_complete = lambda do |value|
+        values << value
+        parser << '{"n":[1,2]} ' * 20 if values.size == 1
+      end
+      parser << json
+      parser << '[3]'
+      expect(values).to eq([first] + [{"n" => [1, 2]}] * 20 + [[3]])
+    end
+  end
+
+  [
+    ["closes the array it was given", '[1] ', ']', [1]],
+    ["closes it and stops partway through a number", '[1] [2]', ']7', [1]],
+    ["isn't valid", 'null ]', '}', nil],
+  ].each do |what, json, more, first|
+    it "should not abort when a callback feeds its own parser input that #{what}" do
+      values = []
+      parser = Yajl::Parser.new
+      parser.on_parse_complete = lambda do |value|
+        values << value
+        begin
+          parser << more if values.size == 1
+        rescue Yajl::ParseError
+        end
+      end
+      parser << json
+      parser << ' '
+      expect(values).to eq([first])
+    end
+  end
+
+  it "should keep hold of its input and block while the GC compacts" do
+    # Ruby 3.2 corrupts Strings under this much compaction without any help.
+    skip "no usable GC.auto_compact on this Ruby" if !GC.respond_to?(:auto_compact=) || RUBY_VERSION.start_with?("3.2.")
+
+    # In another process because that has less for GC.stress to go through.
+    script = <<-'RUBY'
+      begin
+        GC.auto_compact = true
+      rescue NotImplementedError
+        exit
+      end
+      GC.stress = true
+      60.times do |i|
+        values = []
+        Yajl::Parser.parse("[#{i}]") { |value| values << value }
+        parser = Yajl::Parser.new
+        parser.on_parse_complete = lambda { |value| values << value; raise "stop" if value == "first" }
+        begin
+          parser << '"first"'
+        rescue RuntimeError
+        end
+        parser << "[#{i},#{i}]"
+        abort "got #{values.inspect}" if values != [[i], "first", [i, i]]
+      end
+    RUBY
+    lib = $LOAD_PATH.find { |dir| File.exist?(File.join(dir, 'yajl.rb')) }
+    output, status = Open3.capture2e(RbConfig.ruby, "-W0", "-I", lib, "-ryajl", "-", :stdin_data => script)
+    expect([output, status.success?]).to eq(["", true])
   end
 
   it "should keep parsing after GC compaction moves the parser between chunks" do

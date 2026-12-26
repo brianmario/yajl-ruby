@@ -12,18 +12,13 @@ module Yajl
         super(options)
       end
 
-      # A helper method to allow use similar to IO#read
+      # A helper method to allow use similar to IO#read. This returns "" when a zlib header or part of
+      # a compressed block is all there was to read. Only nil means the end.
       def read(len=nil, buffer=nil)
-        return buffer ? buffer.replace("".b) : "".b if len == 0
-
-        # The parser treats an empty read as EOF. A zlib header or a partial
-        # compressed block can consume input without producing any output.
-        while (chunk = @io.read(len)) && !chunk.empty?
-          data = inflate(chunk)
-          next if data.empty?
-          return buffer ? buffer.replace(data) : data
+        if val = @io.read(len)
+          data = inflate(val)
+          buffer.nil? ? data : buffer.replace(data)
         end
-        nil
       end
 
       # Helper method for one-off parsing from a deflate-compressed stream

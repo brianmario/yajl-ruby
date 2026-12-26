@@ -424,15 +424,22 @@ describe "Yajl JSON encoder" do
     end
   end
 
-  it "should leave a truncated separator alone with :entities" do
-    truncated = "a\xE2\x80".dup.force_encoding("BINARY")
-    expect(Yajl::Encoder.encode(truncated, :entities => true).bytes).to eq("\"a\xE2\x80\"".bytes)
-  end
-
   it "should raise rather than crash on an indent that isn't a string" do
     expect {
       Yajl::Encoder.new(:pretty => true, :indent => 1)
     }.to raise_error(TypeError)
+  end
+
+  it "should raise SystemStackError when #to_json never ends and nests deeply each time, inside a Fiber" do
+    node = Struct.new(:options) do
+      def to_json(*)
+        Yajl::Encoder.encode(60.times.inject(self) { |inner, _| {"key" => [inner]} }, options)
+      end
+    end
+
+    [{}, {:pretty => true}].each do |options|
+      expect { Fiber.new { Yajl::Encoder.encode(node.new(options)) }.resume }.to raise_error(SystemStackError)
+    end
   end
 
   it "should not read past the end of a short number when checking for Infinity" do

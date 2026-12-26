@@ -1,8 +1,8 @@
 /*
  * Direct JSON encoder for Ruby objects.
  *
- * Writes straight into a stack buffer (spilling to a growable Ruby UTF-8 String when output
- * exceeds YAJL_ENC_STACK_SIZE), bypassing yajl_gen's state machine and avoiding the extra final
+ * Writes straight into a reused buffer (spilling to a growable Ruby UTF-8 String when output
+ * exceeds YAJL_ENC_BUFFER_SIZE), bypassing yajl_gen's state machine and avoiding the extra final
  * copy into a Ruby String. Supports plain, pretty, html_safe, entities, IO streaming, and
  * on_progress callbacks with byte-for-byte identical output to yajl_gen.
  */
@@ -30,7 +30,8 @@
 #  define YAJL_ENC_NORETURN
 #endif
 
-#define YAJL_ENC_STACK_SIZE 4096
+#define YAJL_ENC_BUFFER_SIZE 4096
+#define YAJL_ENC_SPARE_BUFFERS 8
 
 /* Two-digit decimal lookup table ("00".."99"). */
 static const char yajl_enc_digit_pairs[201] =
@@ -74,24 +75,65 @@ typedef struct {
     char *buf;
     char *ptr;
     char *end;
+    VALUE first_buf;          /* The buffer output starts in, until out takes over */
     VALUE out;
     VALUE io;
-    VALUE on_progress;
+    const VALUE *on_progress; /* Read each time, because the callback can replace itself */
     const char *indent;
     size_t indent_len;
     unsigned int depth;
-    int pretty;
-    int html_safe;
-    char stack_buf[YAJL_ENC_STACK_SIZE];
+    signed char pretty;
+    signed char html_safe;
+    signed char float_to_s;   /* Whether to call Float#to_s, or -1 until the first float */
 } yajl_enc_ctx;
 
-static inline void yajl_enc_init(yajl_enc_ctx *ctx, int pretty, const char *indent,
-                                 size_t indent_len, int html_safe, VALUE io, VALUE on_progress)
+/* The buffers output starts in. They'd be simpler on the C stack, but #to_json methods can call the
+ * encoder again at every level of a deep structure, and would run out of stack sooner than they did
+ * with 1.4. An encode takes one and puts it back when it's done. One that raises leaves its buffer
+ * to the GC. Ruby only lets the main Ractor call this extension, so sharing them is safe. */
+static VALUE yajl_enc_spare_buffers[YAJL_ENC_SPARE_BUFFERS];
+static int yajl_enc_spare_count;
+
+static void yajl_enc_register_buffers(void)
 {
-    ctx->buf = ctx->stack_buf;
-    ctx->ptr = ctx->stack_buf;
-    ctx->end = ctx->stack_buf + YAJL_ENC_STACK_SIZE;
+    int i;
+    for (i = 0; i < YAJL_ENC_SPARE_BUFFERS; i++) {
+        rb_gc_register_address(&yajl_enc_spare_buffers[i]);
+    }
+}
+
+YAJL_ENC_NOINLINE VALUE yajl_enc_new_buffer(void)
+{
+    /* Hidden from ObjectSpace. */
+    return rb_obj_hide(rb_str_buf_new(YAJL_ENC_BUFFER_SIZE));
+}
+
+static inline VALUE yajl_enc_take_buffer(void)
+{
+    VALUE buffer;
+    if (RB_UNLIKELY(yajl_enc_spare_count == 0)) {
+        return yajl_enc_new_buffer();
+    }
+    buffer = yajl_enc_spare_buffers[--yajl_enc_spare_count];
+    yajl_enc_spare_buffers[yajl_enc_spare_count] = 0;
+    return buffer;
+}
+
+static inline void yajl_enc_put_buffer(VALUE buffer)
+{
+    if (RB_LIKELY(yajl_enc_spare_count < YAJL_ENC_SPARE_BUFFERS)) {
+        yajl_enc_spare_buffers[yajl_enc_spare_count++] = buffer;
+    }
+}
+
+static inline void yajl_enc_init(yajl_enc_ctx *ctx, int pretty, const char *indent,
+                                 size_t indent_len, int html_safe, VALUE io, const VALUE *on_progress)
+{
+    ctx->first_buf = yajl_enc_take_buffer();
+    ctx->buf = ctx->ptr = RSTRING_PTR(ctx->first_buf);
+    ctx->end = ctx->buf + YAJL_ENC_BUFFER_SIZE;
     ctx->out = Qnil;
+    ctx->float_to_s = -1;
     ctx->io = io;
     ctx->on_progress = on_progress;
     ctx->indent = indent;
@@ -124,10 +166,10 @@ YAJL_ENC_NOINLINE void yajl_enc_grow(yajl_enc_ctx *ctx, size_t need)
     if (ctx->out == Qnil) {
         ctx->out = rb_str_buf_new((long)new_capa);
         rb_enc_associate(ctx->out, utf8Encoding);
-        ctx->buf = RSTRING_PTR(ctx->out);
         if (used > 0) {
-            memcpy(ctx->buf, ctx->stack_buf, used);
+            memcpy(RSTRING_PTR(ctx->out), ctx->buf, used);
         }
+        ctx->buf = RSTRING_PTR(ctx->out);
         ctx->ptr = ctx->buf + used;
         ctx->end = ctx->buf + new_capa;
     } else {
@@ -177,8 +219,8 @@ YAJL_ENC_NOINLINE void yajl_enc_flush_chunk(yajl_enc_ctx *ctx)
     }
     if (ctx->io != Qnil) {
         rb_io_write(ctx->io, chunk);
-    } else if (ctx->on_progress != Qnil) {
-        rb_funcall(ctx->on_progress, intern_call, 1, chunk);
+    } else if (*ctx->on_progress != Qnil) {
+        rb_funcall(*ctx->on_progress, intern_call, 1, chunk);
     }
     if (ctx->out != Qnil) {
         size_t capa = (size_t)(ctx->end - ctx->buf);
@@ -190,7 +232,7 @@ YAJL_ENC_NOINLINE void yajl_enc_flush_chunk(yajl_enc_ctx *ctx)
 
 static inline void yajl_enc_maybe_flush(yajl_enc_ctx *ctx)
 {
-    if (ctx->io == Qnil && ctx->on_progress == Qnil) return;
+    if (ctx->io == Qnil && *ctx->on_progress == Qnil) return;
     if (RB_UNLIKELY((size_t)(ctx->ptr - ctx->buf) >= WRITE_BUFSIZE)) {
         yajl_enc_flush_chunk(ctx);
     }
@@ -461,8 +503,13 @@ YAJL_ENC_NOINLINE void yajl_enc_string_html(yajl_enc_ctx *ctx, const unsigned ch
                 dst[4] = '2'; dst[5] = (s[i + 2] == 0xa8) ? '8' : '9';
                 dst += 6;
                 i += 3;
-            } else {
+            } else if (len - i >= 3 && (s[i + 1] & 0xC0) == 0x80 && (s[i + 2] & 0xC0) == 0x80) {
                 *dst++ = (char)c;
+                i++;
+            } else {
+                /* Not UTF-8. In Latin-1, which 1.4 got right this way, it's U+00E2. */
+                memcpy(dst, "\\u00E2", 6);
+                dst += 6;
                 i++;
             }
         } else if (c == '<' || c == '>' || c == '&') {
@@ -516,9 +563,87 @@ YAJL_ENC_NOINLINE YAJL_ENC_NORETURN void yajl_enc_raise_invalid_float(double d)
     rb_raise(cEncodeError, "'%sInfinity' is an invalid number", d < 0 ? "-" : "");
 }
 
+YAJL_ENC_NOINLINE YAJL_ENC_NORETURN void yajl_enc_raise_stack_overflow(void)
+{
+    rb_exc_raise(rb_exc_new_cstr(rb_eSysStackError, "stack level too deep"));
+}
+
+/* Calls a method that could call the encoder again, and so on without end if the data is circular.
+ * Newer Rubies don't always check the C stack in rb_funcall, and running off the end of it can kill
+ * the process instead of raising. */
+static inline VALUE yajl_enc_call(VALUE obj, ID method)
+{
+    if (RB_UNLIKELY(ruby_stack_check())) {
+        yajl_enc_raise_stack_overflow();
+    }
+    return rb_funcallv(obj, method, 0, NULL);
+}
+
+YAJL_ENC_NOINLINE void yajl_enc_check_depth(unsigned int depth)
+{
+    if (depth >= YAJL_MAX_DEPTH) {
+        rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
+    }
+    if (ruby_stack_check()) {
+        yajl_enc_raise_stack_overflow();
+    }
+}
+
+/* How many arrays and hashes to go into between looks at the C stack. Each takes about 1 KB of it, and
+ * raising takes 2 KB. ruby_stack_check leaves 16 KB for that, but only 6.5 KB before Ruby 2.7.
+ * YAJL_MAX_DEPTH has to be a multiple of this. */
+#if RUBY_API_VERSION_CODE < 20700
+#define YAJL_ENC_LEVELS_PER_CHECK 2
+#else
+#define YAJL_ENC_LEVELS_PER_CHECK 8
+#endif
+
+/* Goes into an array or hash. The depth limit alone doesn't keep the C stack from running out, because
+ * the count starts again when a #to_json method calls the encoder. */
+static inline void yajl_enc_enter(yajl_enc_ctx *ctx)
+{
+    if (RB_UNLIKELY(++ctx->depth % YAJL_ENC_LEVELS_PER_CHECK == 0)) {
+        yajl_enc_check_depth(ctx->depth);
+    }
+}
+
+static int yajl_enc_starts_with(VALUE str, const char *prefix, long len)
+{
+    return RSTRING_LEN(str) >= len && memcmp(RSTRING_PTR(str), prefix, (size_t)len) == 0;
+}
+
+/* Encodes a Bignum, or a Float whose #to_s a program has replaced, using #to_s. */
+YAJL_ENC_NOINLINE void yajl_enc_number_to_s(yajl_enc_ctx *ctx, VALUE obj)
+{
+    size_t used = yajl_enc_sync_before_ruby(ctx);
+    VALUE str = yajl_enc_call(obj, intern_to_s);
+    Check_Type(str, T_STRING);
+    if (yajl_enc_starts_with(str, "NaN", 3) || yajl_enc_starts_with(str, "Infinity", 8) ||
+        yajl_enc_starts_with(str, "-Infinity", 9)) {
+        rb_raise(cEncodeError, "'%s' is an invalid number", RSTRING_PTR(str));
+    }
+    yajl_enc_sync_after_ruby(ctx, used);
+    yajl_enc_write_raw(ctx, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
+    RB_GC_GUARD(str);
+}
+
+/* 1.4 called Float#to_s for each float. yajl_dtoa_ruby writes the same digits, but can't stand in for
+ * a replacement such as one that rounds. */
+static inline int yajl_enc_float_replaced(yajl_enc_ctx *ctx)
+{
+    if (RB_UNLIKELY(ctx->float_to_s < 0)) {
+        ctx->float_to_s = !rb_method_basic_definition_p(rb_cFloat, intern_to_s);
+    }
+    return ctx->float_to_s;
+}
+
 static inline void yajl_enc_float(yajl_enc_ctx *ctx, VALUE obj)
 {
     double d = RFLOAT_VALUE(obj);
+    if (RB_UNLIKELY(yajl_enc_float_replaced(ctx))) {
+        yajl_enc_number_to_s(ctx, obj);
+        return;
+    }
     if (RB_UNLIKELY(isnan(d) || isinf(d))) {
         yajl_enc_raise_invalid_float(d);
     }
@@ -526,32 +651,31 @@ static inline void yajl_enc_float(yajl_enc_ctx *ctx, VALUE obj)
     ctx->ptr = yajl_dtoa_ruby(ctx->ptr, d);
 }
 
-/* Encodes a Ruby Bignum using #to_s. */
-YAJL_ENC_NOINLINE void yajl_enc_bignum(yajl_enc_ctx *ctx, VALUE obj)
+YAJL_ENC_NOINLINE void yajl_enc_object_to_s(yajl_enc_ctx *ctx, VALUE obj)
 {
     size_t used = yajl_enc_sync_before_ruby(ctx);
-    VALUE str = rb_funcall(obj, intern_to_s, 0);
+    VALUE str = yajl_enc_call(obj, intern_to_s);
+    Check_Type(str, T_STRING);
     yajl_enc_sync_after_ruby(ctx, used);
-    yajl_enc_write_raw(ctx, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
+    yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(str), (size_t)RSTRING_LEN(str), ctx->html_safe ? 1 : 0);
     RB_GC_GUARD(str);
 }
 
-YAJL_ENC_NOINLINE void yajl_enc_custom_object(yajl_enc_ctx *ctx, VALUE obj, int html_safe_mode)
+/* Little more than the call to #to_json, because that can recurse and this frame repeats with it. */
+YAJL_ENC_NOINLINE void yajl_enc_custom_object(yajl_enc_ctx *ctx, VALUE obj)
 {
-    size_t used = yajl_enc_sync_before_ruby(ctx);
+    size_t used;
     VALUE str;
 
-    if (rb_respond_to(obj, intern_to_json)) {
-        str = rb_funcall(obj, intern_to_json, 0);
-        Check_Type(str, T_STRING);
-        yajl_enc_sync_after_ruby(ctx, used);
-        yajl_enc_write_raw(ctx, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
-    } else {
-        str = rb_funcall(obj, intern_to_s, 0);
-        Check_Type(str, T_STRING);
-        yajl_enc_sync_after_ruby(ctx, used);
-        yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(str), (size_t)RSTRING_LEN(str), html_safe_mode);
+    if (!rb_respond_to(obj, intern_to_json)) {
+        yajl_enc_object_to_s(ctx, obj);
+        return;
     }
+    used = yajl_enc_sync_before_ruby(ctx);
+    str = yajl_enc_call(obj, intern_to_json);
+    Check_Type(str, T_STRING);
+    yajl_enc_sync_after_ruby(ctx, used);
+    yajl_enc_write_raw(ctx, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
     RB_GC_GUARD(str);
 }
 
@@ -563,7 +687,7 @@ YAJL_ENC_NOINLINE void yajl_enc_non_string_key(yajl_enc_ctx *ctx, VALUE key, int
         RB_GC_GUARD(str);
     } else {
         size_t used = yajl_enc_sync_before_ruby(ctx);
-        VALUE keyStr = rb_funcall(key, intern_to_s, 0);
+        VALUE keyStr = yajl_enc_call(key, intern_to_s);
         yajl_enc_sync_after_ruby(ctx, used);
         if (RB_LIKELY(RB_TYPE_P(keyStr, T_STRING))) {
             yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(keyStr), (size_t)RSTRING_LEN(keyStr), html_safe_mode);
@@ -632,9 +756,7 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
     switch (TYPE(obj)) {
         case T_HASH: {
             size_t hlen;
-            if (RB_UNLIKELY(++ctx->depth >= YAJL_MAX_DEPTH)) {
-                rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
-            }
+            yajl_enc_enter(ctx);
             hlen = RHASH_SIZE(obj);
             if (hlen == 0) {
                 yajl_enc_ensure(ctx, 2);
@@ -665,9 +787,7 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
         case T_ARRAY: {
             long idx, len;
             const VALUE *elems;
-            if (RB_UNLIKELY(++ctx->depth >= YAJL_MAX_DEPTH)) {
-                rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
-            }
+            yajl_enc_enter(ctx);
             len = RARRAY_LEN(obj);
             if (len == 0) {
                 yajl_enc_ensure(ctx, 2);
@@ -712,7 +832,7 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
                         }
                     }
                 }
-                if (RB_TYPE_P(elem, T_FLOAT)) {
+                if (RB_TYPE_P(elem, T_FLOAT) && RB_LIKELY(!yajl_enc_float_replaced(ctx))) {
                     /* Tight register-resident run for contiguous Floats (e.g. GeoJSON coordinate pairs). */
                     char *dst = ctx->ptr;
                     char *end = ctx->end;
@@ -809,7 +929,7 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
             yajl_enc_float(ctx, obj);
             return;
         case T_BIGNUM:
-            yajl_enc_bignum(ctx, obj);
+            yajl_enc_number_to_s(ctx, obj);
             return;
         case T_SYMBOL: {
             VALUE s = rb_sym2str(obj);
@@ -818,7 +938,7 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
             return;
         }
         default:
-            yajl_enc_custom_object(ctx, obj, 0);
+            yajl_enc_custom_object(ctx, obj);
             return;
     }
 }
@@ -864,9 +984,7 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
 {
     switch (TYPE(obj)) {
         case T_HASH: {
-            if (RB_UNLIKELY(++ctx->depth >= YAJL_MAX_DEPTH)) {
-                rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
-            }
+            yajl_enc_enter(ctx);
             yajl_enc_ensure(ctx, 2);
             *ctx->ptr++ = '{';
             if (ctx->pretty) *ctx->ptr++ = '\n';
@@ -888,9 +1006,7 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
         }
         case T_ARRAY: {
             long idx;
-            if (RB_UNLIKELY(++ctx->depth >= YAJL_MAX_DEPTH)) {
-                rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
-            }
+            yajl_enc_enter(ctx);
             yajl_enc_ensure(ctx, 2);
             *ctx->ptr++ = '[';
             if (ctx->pretty) *ctx->ptr++ = '\n';
@@ -945,7 +1061,7 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
             yajl_enc_float(ctx, obj);
             return;
         case T_BIGNUM:
-            yajl_enc_bignum(ctx, obj);
+            yajl_enc_number_to_s(ctx, obj);
             return;
         case T_SYMBOL: {
             VALUE s = rb_sym2str(obj);
@@ -954,7 +1070,7 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
             return;
         }
         default:
-            yajl_enc_custom_object(ctx, obj, ctx->html_safe ? 1 : 0);
+            yajl_enc_custom_object(ctx, obj);
             return;
     }
 }
@@ -962,11 +1078,15 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
 static inline VALUE yajl_enc_finish_string(yajl_enc_ctx *ctx)
 {
     size_t used = (size_t)(ctx->ptr - ctx->buf);
+    VALUE json;
     if (ctx->out == Qnil) {
-        return rb_enc_str_new(ctx->stack_buf, (long)used, utf8Encoding);
+        json = rb_enc_str_new(ctx->buf, (long)used, utf8Encoding);
+    } else {
+        rb_str_set_len(ctx->out, (long)used);
+        json = ctx->out;
     }
-    rb_str_set_len(ctx->out, (long)used);
-    return ctx->out;
+    yajl_enc_put_buffer(ctx->first_buf);
+    return json;
 }
 
 #endif /* __YAJL_FAST_ENCODE_H__ */

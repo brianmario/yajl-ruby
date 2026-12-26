@@ -7,15 +7,18 @@
 * fix segfault when `:indent` isn't a String. It now raises `TypeError`
 * fix segfault when encoding an array that an element's `to_s` or `to_json` grows (#235, @jmestwa-coder)
 * fix crash when `GC.compact` moves a `Yajl::Parser` between `parse_chunk` calls
-* add missing GC guards in the encoder, including in `#to_json` from the JSON gem compatibility API (#199, analysis by @markdascher)
+* fix crash, and input being read twice, when an `on_parse_complete` callback gives its own parser more input
+* fix crash or hang when `to_json` methods call the encoder without end inside a Fiber and nest deeply each time. It now raises `SystemStackError`
+* add missing GC guards in the parser and encoder, including in `#to_json` from the JSON gem compatibility API (#199, analysis by @markdascher)
 * fix one-byte read past the end of a string when escaping with `:entities` (#234, @jmestwa-coder)
 * fix read past the end of short strings when checking floats and bignums for `NaN` and `Infinity`
 * fix undefined behaviour in the bundled YAJL generator from calling its internal buffer through a mismatched function pointer type, which failed under `-fsanitize=function` and CFI builds (#239, @mzfr)
 
 ### Bugs fixed
 * fix `:entities` corrupting valid UTF-8: characters starting with the byte 0xE2 other than U+2028 and U+2029, such as `€` and curly quotes, produced output the parser rejects
-* fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` (#63)
-* fix `Yajl.load(ARGF)`, and other IOs that return an empty string at EOF, hanging forever (#224)
+* fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` to a block or `on_parse_complete` (#63)
+* fix `Yajl.load(ARGF)` hanging forever (#224), and parsing any IO with a buffer size of 0
+* fix a `Yajl::Encoder` adding leftover output to its next result after raising, or when `to_json` uses the same encoder
 * fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
 * fix `Yajl::Deflate::StreamReader#read` skipping compressed data when called without an output buffer
 * add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
@@ -33,9 +36,7 @@
   * use the one-shot parser for complete objects and arrays in a read buffer, leaving split records and callback delivery to the incremental parser
 
 ### Behaviour changes
-* `Yajl::Parser.parse` and `Yajl::Encoder.encode` now report `-1` instead of `-2` for `Method#arity` because they are implemented in C. Both still require at least one argument
-* `Yajl::Parser.parse` on a String without a block and `Yajl::Encoder.encode` can bypass `.new` and the corresponding instance method. The parser can also call `.new` without arguments when options are omitted. Subclass calls still pass an options hash to `.new` and call the instance method
-* parsing more than one number with no block or `on_parse_complete` now raises the same error as any other value. `Yajl::Parser.parse("1 2 ")` used to silently return `1`
+* `Yajl::Parser.parse` and `Yajl::Encoder.encode` now report `-1` instead of `-2` for `Method#arity`, and `Method#parameters` no longer names their arguments, because they are implemented in C. Both still require at least one argument
 * deprecation warnings now go to stderr rather than stdout
 * `yajl/json_gem` now prints a deprecation warning
 

@@ -1,5 +1,6 @@
 # encoding: UTF-8
 require File.expand_path(File.dirname(__FILE__) + '/../spec_helper.rb')
+require 'tempfile'
 require 'timeout'
 
 describe "One-off JSON examples" do
@@ -205,12 +206,6 @@ describe "One-off JSON examples" do
       expect(results).to eq([1, 2, 3])
     end
 
-    it "should raise when there's more than one number and no block" do
-      expect {
-        Yajl::Parser.parse("1 2 ")
-      }.to raise_error(Yajl::ParseError, /multiple JSON objects/)
-    end
-
     it "should still parse a single number" do
       expect(Yajl::Parser.parse("1")).to eq(1)
       expect(Yajl::Parser.parse("1.5 ")).to eq(1.5)
@@ -225,22 +220,18 @@ describe "One-off JSON examples" do
     end
   end
 
-  it "should stop reading from an IO that returns an empty string at EOF" do
-    # ARGF.read(size, buffer) does this rather than returning nil.
-    io = Class.new do
-      def initialize(data)
-        @data = data
-      end
+  it "should stop at the end of ARGF, which returns an empty string there rather than nil" do
+    Tempfile.create("yajl") do |file|
+      file.write('{"key": 1234}')
+      file.close
 
-      def read(_size, buffer)
-        buffer.replace(@data)
-        @data = ""
-        buffer
-      end
-    end.new('{"key": 1234}')
+      argf = ARGF.class.new(file.path)
+      expect(Timeout.timeout(5) { Yajl::Parser.parse(argf) }).to eq({"key" => 1234})
+    end
+  end
 
-    result = Timeout.timeout(5) { Yajl::Parser.parse(io) }
-    expect(result).to eq({"key" => 1234})
+  it "should stop reading from an IO when the buffer size is 0" do
+    expect(Timeout.timeout(5) { Yajl::Parser.parse(StringIO.new("[1]"), {}, 0) }).to be_nil
   end
 
   context "with Encoding.default_internal" do

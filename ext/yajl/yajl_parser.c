@@ -143,6 +143,18 @@ yajl_render_error_string(yajl_handle hand, const unsigned char * jsonText,
         return yajl_status_alloc_failed;                          \
     }
 
+/* Ends a map or array. The bottom state, which is the one between documents, always stays. A
+ * callback can parse more input with this handle, and that may have ended this container already. */
+static void
+yajl_end_container(yajl_handle hand)
+{
+    if (hand->stateStack.used > 1) {
+        yajl_bs_pop(hand->stateStack);
+    } else {
+        yajl_bs_set(hand->stateStack, yajl_state_start);
+    }
+}
+
 yajl_status
 yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
               unsigned int jsonTextLen)
@@ -316,7 +328,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                         {
                             _CC_CHK(hand->callbacks->yajl_end_array(hand->ctx));
                         }
-                        yajl_bs_pop(hand->stateStack);
+                        yajl_end_container(hand);
                         goto around_again;                        
                     }
                     /* intentional fall-through */
@@ -391,7 +403,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                         if (hand->callbacks && hand->callbacks->yajl_end_map) {
                             _CC_CHK(hand->callbacks->yajl_end_map(hand->ctx));
                         }
-                        yajl_bs_pop(hand->stateStack);
+                        yajl_end_container(hand);
                         goto around_again;                        
                     }
                 default:
@@ -428,7 +440,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                     if (hand->callbacks && hand->callbacks->yajl_end_map) {
                         _CC_CHK(hand->callbacks->yajl_end_map(hand->ctx));
                     }
-                    yajl_bs_pop(hand->stateStack);
+                    yajl_end_container(hand);
                     goto around_again;                        
                 case yajl_tok_comma:
                     yajl_bs_set(hand->stateStack, yajl_state_map_need_key);
@@ -456,7 +468,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                     if (hand->callbacks && hand->callbacks->yajl_end_array) {
                         _CC_CHK(hand->callbacks->yajl_end_array(hand->ctx));
                     }
-                    yajl_bs_pop(hand->stateStack);
+                    yajl_end_container(hand);
                     goto around_again;                        
                 case yajl_tok_comma:
                     yajl_bs_set(hand->stateStack, yajl_state_array_need_val);
