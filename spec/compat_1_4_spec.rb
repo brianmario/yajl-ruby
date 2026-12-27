@@ -317,6 +317,14 @@ describe "Compatibility with 1.4" do
           }.to raise_error(Yajl::EncodeError, "Max nesting depth of 256 exceeded")
         end
       end
+
+      # The limit still counts after something else that went as deep
+      hashes = 254.times.inject(1) { |inner, _| {"k" => inner} }
+      arrays = 254.times.inject(1) { |inner, _| [inner] }
+      expect(Yajl::Encoder.encode([hashes, arrays]).count("[{")).to eq(509)
+      expect {
+        Yajl::Encoder.encode([hashes, [arrays]])
+      }.to raise_error(Yajl::EncodeError, "Max nesting depth of 256 exceeded")
     end
 
     it "should encode objects nested 100 deep whose to_json calls the encoder, inside a Fiber" do

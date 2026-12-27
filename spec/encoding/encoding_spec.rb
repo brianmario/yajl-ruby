@@ -431,14 +431,16 @@ describe "Yajl JSON encoder" do
   end
 
   it "should raise SystemStackError when #to_json never ends and nests deeply each time, inside a Fiber" do
-    node = Struct.new(:options) do
+    node = Struct.new(:first, :options) do
       def to_json(*)
-        Yajl::Encoder.encode(60.times.inject(self) { |inner, _| {"key" => [inner]} }, options)
+        Yajl::Encoder.encode(first + [60.times.inject(self) { |inner, _| {"key" => [inner]} }], options)
       end
     end
+    # Arrays take less of the C stack than hashes, so having been this deep doesn't mean there's room for them
+    arrays = 200.times.inject(1) { |inner, _| [inner] }
 
-    [{}, {:pretty => true}].each do |options|
-      expect { Fiber.new { Yajl::Encoder.encode(node.new(options)) }.resume }.to raise_error(SystemStackError)
+    [[], [arrays]].product([{}, {:pretty => true}]).each do |first, options|
+      expect { Fiber.new { Yajl::Encoder.encode(node.new(first, options)) }.resume }.to raise_error(SystemStackError)
     end
   end
 

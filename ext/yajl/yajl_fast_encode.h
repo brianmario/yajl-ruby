@@ -85,6 +85,7 @@ typedef struct {
     signed char pretty;
     signed char html_safe;
     signed char float_to_s;   /* Whether to call Float#to_s, or -1 until the first float */
+    size_t stack_checked;     /* How far below this struct the C stack was last checked */
 } yajl_enc_ctx;
 
 /* The buffers output starts in. They'd be simpler on the C stack, but #to_json methods can call the
@@ -141,6 +142,7 @@ static inline void yajl_enc_init(yajl_enc_ctx *ctx, int pretty, const char *inde
     ctx->depth = 0;
     ctx->pretty = pretty;
     ctx->html_safe = html_safe;
+    ctx->stack_checked = 0;
 }
 
 YAJL_ENC_NOINLINE void yajl_enc_grow(yajl_enc_ctx *ctx, size_t need)
@@ -563,47 +565,61 @@ YAJL_ENC_NOINLINE YAJL_ENC_NORETURN void yajl_enc_raise_invalid_float(double d)
     rb_raise(cEncodeError, "'%sInfinity' is an invalid number", d < 0 ? "-" : "");
 }
 
-YAJL_ENC_NOINLINE YAJL_ENC_NORETURN void yajl_enc_raise_stack_overflow(void)
+YAJL_ENC_NOINLINE YAJL_ENC_NORETURN void yajl_enc_raise_too_deep(void)
 {
-    rb_exc_raise(rb_exc_new_cstr(rb_eSysStackError, "stack level too deep"));
+    rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
+}
+
+/* How much of the C stack this encode has used so far. */
+static inline size_t yajl_enc_stack_used(const yajl_enc_ctx *ctx)
+{
+    char here;
+    return (size_t)((uintptr_t)ctx - (uintptr_t)&here);
+}
+
+/* Raises SystemStackError if the C stack is running out. Running off the end of it can kill the process. */
+YAJL_ENC_NOINLINE void yajl_enc_check_stack_now(yajl_enc_ctx *ctx, size_t used)
+{
+    if (ruby_stack_check()) {
+        rb_exc_raise(rb_exc_new_cstr(rb_eSysStackError, "stack level too deep"));
+    }
+    ctx->stack_checked = used;
+}
+
+/* Checks the C stack if it's more than step bytes deeper than when it was last checked. Checking again for
+ * every array in a list of small ones would take up to a third of the time. */
+static inline void yajl_enc_check_stack(yajl_enc_ctx *ctx, size_t used, size_t step)
+{
+    if (RB_UNLIKELY(used > ctx->stack_checked + step)) {
+        yajl_enc_check_stack_now(ctx, used);
+    }
 }
 
 /* Calls a method that could call the encoder again, and so on without end if the data is circular.
- * Newer Rubies don't always check the C stack in rb_funcall, and running off the end of it can kill
- * the process instead of raising. */
-static inline VALUE yajl_enc_call(VALUE obj, ID method)
+ * Newer Rubies don't always check the C stack in rb_funcall. */
+static inline VALUE yajl_enc_call(yajl_enc_ctx *ctx, VALUE obj, ID method)
 {
-    if (RB_UNLIKELY(ruby_stack_check())) {
-        yajl_enc_raise_stack_overflow();
-    }
+    yajl_enc_check_stack(ctx, yajl_enc_stack_used(ctx), 0);
     return rb_funcallv(obj, method, 0, NULL);
 }
 
-YAJL_ENC_NOINLINE void yajl_enc_check_depth(unsigned int depth)
-{
-    if (depth >= YAJL_MAX_DEPTH) {
-        rb_raise(cEncodeError, "Max nesting depth of %d exceeded", YAJL_MAX_DEPTH);
-    }
-    if (ruby_stack_check()) {
-        yajl_enc_raise_stack_overflow();
-    }
-}
-
-/* How many arrays and hashes to go into between looks at the C stack. Each takes about 1 KB of it, and
- * raising takes 2 KB. ruby_stack_check leaves 16 KB for that, but only 6.5 KB before Ruby 2.7.
- * YAJL_MAX_DEPTH has to be a multiple of this. */
-#if RUBY_API_VERSION_CODE < 20700
-#define YAJL_ENC_LEVELS_PER_CHECK 2
-#else
-#define YAJL_ENC_LEVELS_PER_CHECK 8
-#endif
-
 /* Goes into an array or hash. The depth limit alone doesn't keep the C stack from running out, because
- * the count starts again when a #to_json method calls the encoder. */
+ * the count starts again when a #to_json method calls the encoder. Each level takes about 1 KB and raising
+ * takes 2.5 KB. ruby_stack_check leaves 16 KB for that, so every 8 levels is often enough, but before
+ * Ruby 2.7 it leaves 6.5 KB, so there it's every 1 KB as well. YAJL_MAX_DEPTH has to be a multiple of 8. */
 static inline void yajl_enc_enter(yajl_enc_ctx *ctx)
 {
-    if (RB_UNLIKELY(++ctx->depth % YAJL_ENC_LEVELS_PER_CHECK == 0)) {
-        yajl_enc_check_depth(ctx->depth);
+    size_t used = yajl_enc_stack_used(ctx), step = 0;
+    int check = ++ctx->depth % 8 == 0;
+#if RUBY_API_VERSION_CODE < 20700
+    step = 128 * sizeof(VALUE);
+    check |= used > step;
+#endif
+    if (RB_UNLIKELY(check)) {
+        if (ctx->depth >= YAJL_MAX_DEPTH) {
+            yajl_enc_raise_too_deep();
+        }
+        yajl_enc_check_stack(ctx, used, step);
     }
 }
 
@@ -616,7 +632,7 @@ static int yajl_enc_starts_with(VALUE str, const char *prefix, long len)
 YAJL_ENC_NOINLINE void yajl_enc_number_to_s(yajl_enc_ctx *ctx, VALUE obj)
 {
     size_t used = yajl_enc_sync_before_ruby(ctx);
-    VALUE str = yajl_enc_call(obj, intern_to_s);
+    VALUE str = yajl_enc_call(ctx, obj, intern_to_s);
     Check_Type(str, T_STRING);
     if (yajl_enc_starts_with(str, "NaN", 3) || yajl_enc_starts_with(str, "Infinity", 8) ||
         yajl_enc_starts_with(str, "-Infinity", 9)) {
@@ -654,7 +670,7 @@ static inline void yajl_enc_float(yajl_enc_ctx *ctx, VALUE obj)
 YAJL_ENC_NOINLINE void yajl_enc_object_to_s(yajl_enc_ctx *ctx, VALUE obj)
 {
     size_t used = yajl_enc_sync_before_ruby(ctx);
-    VALUE str = yajl_enc_call(obj, intern_to_s);
+    VALUE str = yajl_enc_call(ctx, obj, intern_to_s);
     Check_Type(str, T_STRING);
     yajl_enc_sync_after_ruby(ctx, used);
     yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(str), (size_t)RSTRING_LEN(str), ctx->html_safe ? 1 : 0);
@@ -672,7 +688,7 @@ YAJL_ENC_NOINLINE void yajl_enc_custom_object(yajl_enc_ctx *ctx, VALUE obj)
         return;
     }
     used = yajl_enc_sync_before_ruby(ctx);
-    str = yajl_enc_call(obj, intern_to_json);
+    str = yajl_enc_call(ctx, obj, intern_to_json);
     Check_Type(str, T_STRING);
     yajl_enc_sync_after_ruby(ctx, used);
     yajl_enc_write_raw(ctx, RSTRING_PTR(str), (size_t)RSTRING_LEN(str));
@@ -687,7 +703,7 @@ YAJL_ENC_NOINLINE void yajl_enc_non_string_key(yajl_enc_ctx *ctx, VALUE key, int
         RB_GC_GUARD(str);
     } else {
         size_t used = yajl_enc_sync_before_ruby(ctx);
-        VALUE keyStr = yajl_enc_call(key, intern_to_s);
+        VALUE keyStr = yajl_enc_call(ctx, key, intern_to_s);
         yajl_enc_sync_after_ruby(ctx, used);
         if (RB_LIKELY(RB_TYPE_P(keyStr, T_STRING))) {
             yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(keyStr), (size_t)RSTRING_LEN(keyStr), html_safe_mode);
