@@ -440,6 +440,8 @@ describe "Compatibility with 1.4" do
     it "should call #to_s on what a hash key's #to_s returns" do
       name = Object.new
       name.define_singleton_method(:to_s) { "ok" }
+      # The JSON gem specs add Object#to_json, which would be called instead.
+      name.singleton_class.send(:undef_method, :to_json) if name.respond_to?(:to_json)
       key = Object.new
       key.define_singleton_method(:to_s) { name }
 
