@@ -23,6 +23,7 @@
 * fix a `Yajl::Encoder` adding leftover output to its next result after raising, or when `to_json` uses the same encoder
 * fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
 * fix `#read` on the Gzip, Deflate and Bzip2 stream readers skipping data when called without an output buffer
+* fix `Yajl::HttpStream` ending the request headers after `Accept-Encoding` or `Authorization`, so that later ones were sent as part of the body, and counting `Content-Length` in characters instead of bytes
 * add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
 
 ### Performance
