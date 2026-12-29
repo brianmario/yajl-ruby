@@ -282,6 +282,16 @@ describe "Compatibility with 1.4" do
       expect(results).to eq(["raised"] * 6)
     end
 
+    it "should call a replaced .new once a program has removed singleton_method_added" do
+      out = run_script('
+        class << Yajl::Parser
+          remove_method(:singleton_method_added) rescue nil # 1.4 has none
+          def new(*); print "replaced"; exit; end
+        end
+        Yajl::Parser.parse("[1]")')
+      expect(out).to eq("replaced")
+    end
+
     it "should not call a private #parse or #encode from the class method" do
       parser = Class.new(Yajl::Parser) { private :parse }
       encoder = Class.new(Yajl::Encoder) { private :encode }
@@ -394,6 +404,72 @@ describe "Compatibility with 1.4" do
       expect(first.size).to eq(1)
       expect(second).not_to be_empty
       expect(Yajl::Parser.parse((first + second).join + rest)).to eq(strings)
+    end
+
+    it "should use an on_progress callback that's first set while encoding" do
+      [
+        ->(setter, long) { [setter, long, 2] },
+        ->(setter, long) { [1, [setter], 1.5, long, nil, {"a" => long}] },
+        ->(setter, long) { {"a" => setter, "b" => long, :c => 2} },
+        ->(setter, long) { {"a" => {"b" => setter}, "c" => [long, long], 4 => nil} }
+      ].each do |build|
+        encoder = Yajl::Encoder.new
+        chunks = []
+        setter = Object.new
+        setter.define_singleton_method(:to_json) do |*|
+          encoder.on_progress = lambda { |chunk| chunks << chunk }
+          '"set"'
+        end
+        long = "x" * 10_000
+        rest = encoder.encode(build.call(setter, long))
+
+        expect(chunks).not_to be_empty
+        expect(chunks.join + rest).to eq(Yajl::Encoder.encode(build.call("set", long)))
+      end
+    end
+
+    it "should turn a hash key into a String before passing on a chunk" do
+      calls = []
+      key = Object.new
+      key.define_singleton_method(:to_s) { calls << :to_s; "b" }
+      Yajl::Encoder.encode({"a" => "x" * 10_000, key => 1}) { calls << :chunk }
+
+      expect(calls.first(2)).to eq([:to_s, :chunk])
+    end
+
+    it "should call #to_s on what a hash key's #to_s returns" do
+      name = Object.new
+      name.define_singleton_method(:to_s) { "ok" }
+      key = Object.new
+      key.define_singleton_method(:to_s) { name }
+
+      expect(Yajl::Encoder.encode({key => 1})).to eq('{"ok":1}')
+      expect(Yajl::Encoder.encode({key => 1}, :pretty => true)).to eq("{\n  \"ok\": 1\n}")
+
+      name.define_singleton_method(:to_json) { |*| '"ok"' }
+      expect { Yajl::Encoder.encode({key => 1}) }.to raise_error(Yajl::EncodeError, /non-string object as key/)
+    end
+
+    it "should go on with the same indent when the String it was given changes" do
+      ["   ", " " * 700].each do |spaces|
+        [:<<, :replace].each do |change|
+          indent = spaces.dup
+          changer = Object.new
+          changer.define_singleton_method(:to_json) { |*| indent.send(change, "x" * 100_000); "1" }
+          json = "[\n#{spaces}1,\n#{spaces}2\n]"
+
+          expect(Yajl::Encoder.encode([changer, 2], :pretty => true, :indent => indent)).to eq(json)
+        end
+      end
+    end
+
+    it "should go on with the same indent when reading the other options changes it" do
+      indent = "  ".dup
+      options = Hash.new { |_, name| indent.replace("xx") if name == :html_safe; nil }
+      options[:pretty] = true
+      options[:indent] = indent
+
+      expect(Yajl::Encoder.encode([1], options)).to eq("[\n  1\n]")
     end
 
     it "should escape a 0xE2 byte with :entities when it doesn't start a character" do

@@ -108,7 +108,9 @@ static VALUE rb_yajl_method_changed(VALUE klass, VALUE name) {
 static VALUE rb_yajl_singleton_method_changed(VALUE klass, VALUE name) {
     /* A program's own hook takes the place of the one above. */
     if (name == ID2SYM(intern_new) || name == ID2SYM(rb_intern("method_added")) ||
-        name == ID2SYM(rb_intern("method_removed")) || name == ID2SYM(rb_intern("method_undefined"))) {
+        name == ID2SYM(rb_intern("method_removed")) || name == ID2SYM(rb_intern("method_undefined")) ||
+        name == ID2SYM(rb_intern("singleton_method_added")) || name == ID2SYM(rb_intern("singleton_method_removed")) ||
+        name == ID2SYM(rb_intern("singleton_method_undefined"))) {
         yajl_mark_patched(klass);
     }
     return rb_call_super(1, &name);
@@ -122,6 +124,12 @@ static void yajl_watch_methods(VALUE klass) {
     rb_define_private_method(singleton, "singleton_method_added", rb_yajl_singleton_method_changed, 1);
     rb_define_private_method(singleton, "singleton_method_removed", rb_yajl_singleton_method_changed, 1);
     rb_define_private_method(singleton, "singleton_method_undefined", rb_yajl_singleton_method_changed, 1);
+    /* Defining them calls them. */
+    if (klass == cParser) {
+        parserPatched = 0;
+    } else {
+        encoderPatched = 0;
+    }
 }
 
 /* Helpers for building objects
@@ -615,7 +623,11 @@ static VALUE yajl_make_number(const char * numberVal, unsigned int numberLen) {
             return rb_float_new(d);
         }
     }
-    buf = numberLen < sizeof(stackBuf) ? stackBuf : xmalloc(numberLen + 1);
+    if (RB_UNLIKELY(numberLen >= INT_MAX)) {
+        /* 1.4 couldn't buffer a number this long either, and strtod can get it wrong. */
+        rb_raise(cParseError, "lexical error: allocation failed");
+    }
+    buf = numberLen < sizeof(stackBuf) ? stackBuf : xmalloc((size_t)numberLen + 1);
     memcpy(buf, numberVal, numberLen);
     buf[numberLen] = 0;
     num = isFloat ? rb_float_new(strtod(buf, NULL)) : rb_cstr2inum(buf, 10);
@@ -1539,7 +1551,7 @@ static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) 
         return event;
     }
 
-    return (yajl_event_t){};
+    return (yajl_event_t){0};
 }
 
 static VALUE rb_yajl_projector_filter_array_subtree(yajl_event_stream_t parser, VALUE schema, yajl_event_t event);
@@ -1905,10 +1917,8 @@ static unsigned char * defaultIndentString = (unsigned char *)"  ";
  */
 static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
     yajl_encoder_wrapper * wrapper;
-    VALUE opts = Qnil, obj, indent;
-    unsigned char *actualIndent = NULL;
-    size_t indentLen = 2;
-    long len;
+    VALUE opts = Qnil, obj, indent = Qnil;
+    long len = -1;
     int beautify = 0, htmlSafe = 0;
 
     /* Scan off config vars */
@@ -1920,14 +1930,8 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
             indent = rb_hash_aref(opts, sym_indent);
             if (indent != Qnil) {
                 Check_Type(indent, T_STRING);
-                indent = rb_str_export_to_enc(indent, utf8Encoding);
+                indent = rb_str_new_frozen(rb_str_export_to_enc(indent, utf8Encoding));
                 len = yajl_indent_length(indent);
-                if (len >= 0) {
-                    actualIndent = (unsigned char *)xmalloc(len + 1);
-                    memcpy(actualIndent, RSTRING_PTR(indent), len);
-                    actualIndent[len] = '\0';
-                    indentLen = len;
-                }
             }
         }
 
@@ -1941,11 +1945,18 @@ static VALUE rb_yajl_encoder_new(int argc, VALUE * argv, VALUE klass) {
     }
 
     obj = TypedData_Make_Struct(klass, yajl_encoder_wrapper, &yajl_encoder_wrapper_type, wrapper);
-    wrapper->indentString = actualIndent;
-    wrapper->indentLen = indentLen;
+    wrapper->indentLen = 2;
     wrapper->pretty = beautify;
     wrapper->htmlSafe = htmlSafe;
     wrapper->on_progress_callback = Qnil;
+    if (len >= 0) {
+        /* Not until the encoder can free it, because reading the options can raise. */
+        wrapper->indentString = (unsigned char *)xmalloc(len + 1);
+        memcpy(wrapper->indentString, RSTRING_PTR(indent), len);
+        wrapper->indentString[len] = '\0';
+        wrapper->indentLen = len;
+        RB_GC_GUARD(indent);
+    }
     wrapper->terminator = opts == Qnil ? 0 : yajl_terminator_option(opts);
     rb_obj_call_init(obj, 0, 0);
     return obj;
@@ -2019,7 +2030,8 @@ YAJL_EXT_NOINLINE VALUE yajl_encode_args(int argc, VALUE * argv, VALUE klass, in
             if (ind != Qnil) {
                 long len;
                 Check_Type(ind, T_STRING);
-                indent_str = rb_str_export_to_enc(ind, utf8Encoding);
+                /* Ruby code that runs during the encode can change the caller's String. */
+                indent_str = rb_str_new_frozen(rb_str_export_to_enc(ind, utf8Encoding));
                 len = yajl_indent_length(indent_str);
                 if (len >= 0) {
                     indent = RSTRING_PTR(indent_str);

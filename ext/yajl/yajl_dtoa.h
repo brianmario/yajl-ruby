@@ -262,7 +262,9 @@ static char *yajl_dtoa_ruby(char *dst, double d)
     }
 
     cache = yajl_pow10_table[q - YAJL_POW10_MIN_Q];
-    can_int = (q >= -23 && q <= 55);
+    /* Whether an endpoint or midpoint can be a whole number. Past 27 there are never enough factors of
+     * 2 for that, and what yajl_dtoa_top_frac_zero doesn't look at may not be zero. */
+    can_int = (q >= -23 && q <= 27);
 
     /* Single 192-bit multiply: fm * cache -> (tm : 128 bits, bm : 64 bits). */
     p0 = yajl_dtoa_umul128(fm, cache.lo);

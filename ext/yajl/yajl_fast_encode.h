@@ -85,7 +85,7 @@ typedef struct {
     signed char pretty;
     signed char html_safe;
     signed char float_to_s;   /* Whether to call Float#to_s, or -1 until the first float */
-    size_t stack_checked;     /* How far below this struct the C stack was last checked */
+    intptr_t stack_checked;   /* How far below this struct the C stack was last checked */
 } yajl_enc_ctx;
 
 /* The buffers output starts in. They'd be simpler on the C stack, but #to_json methods can call the
@@ -154,7 +154,8 @@ YAJL_ENC_NOINLINE void yajl_enc_grow(yajl_enc_ctx *ctx, size_t need)
     if (need > (size_t)LONG_MAX - used) {
         rb_raise(cEncodeError, "YAJL internal error: failed to allocate memory");
     }
-    new_capa = cur_capa * 2;
+    /* A long is only 32 bits on Windows, so doubling can go past the longest String there. */
+    new_capa = cur_capa <= (size_t)LONG_MAX / 2 ? cur_capa * 2 : 0;
     if (new_capa < 8192) {
         new_capa = 8192;
     }
@@ -245,6 +246,10 @@ static inline void yajl_enc_write_indent(yajl_enc_ctx *ctx, unsigned int depth)
     size_t total = ctx->indent_len * depth;
     unsigned int i;
     if (total == 0) return;
+    if (RB_UNLIKELY(ctx->indent_len > (size_t)LONG_MAX / YAJL_MAX_DEPTH)) {
+        /* total can overflow on 32-bit platforms. */
+        rb_raise(cEncodeError, "YAJL internal error: failed to allocate memory");
+    }
     yajl_enc_ensure(ctx, total);
     if (ctx->indent_len == 2 && ctx->indent[0] == ' ' && ctx->indent[1] == ' ') {
         memset(ctx->ptr, ' ', total);
@@ -540,13 +545,16 @@ static inline void yajl_enc_string(yajl_enc_ctx *ctx, const unsigned char *s, si
 }
 
 /* Forward declarations for mutually recursive container/value encoders. */
-static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj);
+static int yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj);
 static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj);
 
 typedef struct {
     yajl_enc_ctx *ctx;
-    int first;
+    int state;                /* 0 for most entries, so that they only take one check */
 } yajl_enc_hash_iter;
+
+#define YAJL_ENC_FIRST_ENTRY 1
+#define YAJL_ENC_CALLBACK_SET 2
 
 YAJL_ENC_ALWAYS_INLINE void yajl_enc_write_raw(yajl_enc_ctx *ctx, const char *s, size_t len)
 {
@@ -571,14 +579,15 @@ YAJL_ENC_NOINLINE YAJL_ENC_NORETURN void yajl_enc_raise_too_deep(void)
 }
 
 /* How much of the C stack this encode has used so far. */
-static inline size_t yajl_enc_stack_used(const yajl_enc_ctx *ctx)
+static inline intptr_t yajl_enc_stack_used(const yajl_enc_ctx *ctx)
 {
+    /* Can be a little below zero when this is inlined into the function that ctx is in. */
     char here;
-    return (size_t)((uintptr_t)ctx - (uintptr_t)&here);
+    return (intptr_t)((uintptr_t)ctx - (uintptr_t)&here);
 }
 
 /* Raises SystemStackError if the C stack is running out. Running off the end of it can kill the process. */
-YAJL_ENC_NOINLINE void yajl_enc_check_stack_now(yajl_enc_ctx *ctx, size_t used)
+YAJL_ENC_NOINLINE void yajl_enc_check_stack_now(yajl_enc_ctx *ctx, intptr_t used)
 {
     if (ruby_stack_check()) {
         rb_exc_raise(rb_exc_new_cstr(rb_eSysStackError, "stack level too deep"));
@@ -588,7 +597,7 @@ YAJL_ENC_NOINLINE void yajl_enc_check_stack_now(yajl_enc_ctx *ctx, size_t used)
 
 /* Checks the C stack if it's more than step bytes deeper than when it was last checked. Checking again for
  * every array in a list of small ones would take up to a third of the time. */
-static inline void yajl_enc_check_stack(yajl_enc_ctx *ctx, size_t used, size_t step)
+static inline void yajl_enc_check_stack(yajl_enc_ctx *ctx, intptr_t used, intptr_t step)
 {
     if (RB_UNLIKELY(used > ctx->stack_checked + step)) {
         yajl_enc_check_stack_now(ctx, used);
@@ -609,7 +618,7 @@ static inline VALUE yajl_enc_call(yajl_enc_ctx *ctx, VALUE obj, ID method)
  * Ruby 2.7 it leaves 6.5 KB, so there it's every 1 KB as well. YAJL_MAX_DEPTH has to be a multiple of 8. */
 static inline void yajl_enc_enter(yajl_enc_ctx *ctx)
 {
-    size_t used = yajl_enc_stack_used(ctx), step = 0;
+    intptr_t used = yajl_enc_stack_used(ctx), step = 0;
     int check = ++ctx->depth % 8 == 0;
 #if RUBY_API_VERSION_CODE < 20700
     step = 128 * sizeof(VALUE);
@@ -695,50 +704,77 @@ YAJL_ENC_NOINLINE void yajl_enc_custom_object(yajl_enc_ctx *ctx, VALUE obj)
     RB_GC_GUARD(str);
 }
 
-YAJL_ENC_NOINLINE void yajl_enc_non_string_key(yajl_enc_ctx *ctx, VALUE key, int html_safe_mode)
+/* The String to write for a key that isn't one. */
+YAJL_ENC_NOINLINE VALUE yajl_enc_key_to_s(yajl_enc_ctx *ctx, VALUE key)
 {
+    VALUE str;
+    size_t used;
+
     if (RB_TYPE_P(key, T_SYMBOL)) {
-        VALUE str = rb_sym2str(key);
-        yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(str), (size_t)RSTRING_LEN(str), html_safe_mode);
-        RB_GC_GUARD(str);
-    } else {
-        size_t used = yajl_enc_sync_before_ruby(ctx);
-        VALUE keyStr = yajl_enc_call(ctx, key, intern_to_s);
-        yajl_enc_sync_after_ruby(ctx, used);
-        if (RB_LIKELY(RB_TYPE_P(keyStr, T_STRING))) {
-            yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(keyStr), (size_t)RSTRING_LEN(keyStr), html_safe_mode);
-        } else if (RB_TYPE_P(keyStr, T_SYMBOL)) {
-            VALUE s = rb_sym2str(keyStr);
-            yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(s), (size_t)RSTRING_LEN(s), html_safe_mode);
-            RB_GC_GUARD(s);
-        } else {
-            /* Match yajl_gen_keys_must_be_strings for non-string key#to_s results. */
-            rb_raise(cEncodeError, "YAJL internal error: attempted use of non-string object as key");
-        }
-        RB_GC_GUARD(keyStr);
+        return rb_sym2str(key);
     }
+
+    used = yajl_enc_sync_before_ruby(ctx);
+    str = yajl_enc_call(ctx, key, intern_to_s);
+    switch (TYPE(str)) {
+        case T_STRING:
+            break;
+        case T_SYMBOL:
+            str = rb_sym2str(str);
+            break;
+        case T_NIL: case T_TRUE: case T_FALSE: case T_FIXNUM: case T_BIGNUM: case T_FLOAT: case T_ARRAY: case T_HASH:
+            str = Qnil;
+            break;
+        default:
+            /* 1.4 encoded whatever #to_s returned like any other value, as long as that made a string. */
+            if (rb_respond_to(str, intern_to_json)) {
+                str = yajl_enc_call(ctx, str, intern_to_json);
+                Check_Type(str, T_STRING);
+                str = Qnil;
+            } else {
+                str = yajl_enc_call(ctx, str, intern_to_s);
+                Check_Type(str, T_STRING);
+            }
+    }
+    if (str == Qnil) {
+        /* Match yajl_gen_keys_must_be_strings. */
+        rb_raise(cEncodeError, "YAJL internal error: attempted use of non-string object as key");
+    }
+    yajl_enc_sync_after_ruby(ctx, used);
+    return str;
 }
 
 /* ---- Specialized fast path: plain (!pretty, html_safe == 0, no streaming) ---- */
+
+/* A #to_json or #to_s method can set the encoder's on_progress, and from then on it gets the output. The
+ * functions here return 1 when that has happened, and the full path takes over the rest of each hash and
+ * array. Looking at on_progress after every element instead would slow down arrays of small arrays. */
+static int yajl_enc_hash_full_i(VALUE key, VALUE val, VALUE arg);
+YAJL_ENC_NOINLINE void yajl_enc_array_rest(yajl_enc_ctx *ctx, VALUE obj, long idx);
 
 static int yajl_enc_hash_fast_i(VALUE key, VALUE val, VALUE arg)
 {
     yajl_enc_hash_iter *it = (yajl_enc_hash_iter *)arg;
     yajl_enc_ctx *ctx = it->ctx;
 
-    if (!it->first) {
-        yajl_enc_ensure(ctx, 1);
-        *ctx->ptr++ = ',';
-    } else {
-        it->first = 0;
+    if (!RB_TYPE_P(key, T_STRING)) {
+        key = yajl_enc_key_to_s(ctx, key);
+        if (RB_UNLIKELY(*ctx->on_progress != Qnil)) {
+            it->state |= YAJL_ENC_CALLBACK_SET;
+        }
     }
 
-    if (RB_LIKELY(RB_TYPE_P(key, T_STRING))) {
-        yajl_enc_string_plain(ctx, (const unsigned char *)RSTRING_PTR(key), (size_t)RSTRING_LEN(key));
-        RB_GC_GUARD(key);
+    if (RB_LIKELY(it->state == 0)) {
+        yajl_enc_ensure(ctx, 1);
+        *ctx->ptr++ = ',';
+    } else if (it->state & YAJL_ENC_CALLBACK_SET) {
+        return yajl_enc_hash_full_i(key, val, arg);
     } else {
-        yajl_enc_non_string_key(ctx, key, 0);
+        it->state = 0;
     }
+
+    yajl_enc_string_plain(ctx, (const unsigned char *)RSTRING_PTR(key), (size_t)RSTRING_LEN(key));
+    RB_GC_GUARD(key);
     yajl_enc_ensure(ctx, 1);
     *ctx->ptr++ = ':';
 
@@ -761,17 +797,18 @@ static int yajl_enc_hash_fast_i(VALUE key, VALUE val, VALUE arg)
         yajl_enc_ensure(ctx, 5);
         memcpy(ctx->ptr, "false", 5);
         ctx->ptr += 5;
-    } else {
-        yajl_enc_value_fast(ctx, val);
+    } else if (RB_UNLIKELY(yajl_enc_value_fast(ctx, val))) {
+        it->state = YAJL_ENC_CALLBACK_SET;
     }
     return ST_CONTINUE;
 }
 
-static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
+static int yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
 {
     switch (TYPE(obj)) {
         case T_HASH: {
             size_t hlen;
+            yajl_enc_hash_iter it;
             yajl_enc_enter(ctx);
             hlen = RHASH_SIZE(obj);
             if (hlen == 0) {
@@ -780,7 +817,7 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
                 ctx->ptr[1] = '}';
                 ctx->ptr += 2;
                 ctx->depth--;
-                return;
+                return 0;
             }
             if (hlen > 32 && hlen < (size_t)LONG_MAX / 8) {
                 /* Each entry needs at least 5 bytes ("" + : + 0 + ,). */
@@ -789,20 +826,18 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
                 yajl_enc_ensure(ctx, 1);
             }
             *ctx->ptr++ = '{';
-            {
-                yajl_enc_hash_iter it;
-                it.ctx = ctx;
-                it.first = 1;
-                rb_hash_foreach(obj, yajl_enc_hash_fast_i, (VALUE)&it);
-            }
+            it.ctx = ctx;
+            it.state = YAJL_ENC_FIRST_ENTRY;
+            rb_hash_foreach(obj, yajl_enc_hash_fast_i, (VALUE)&it);
             yajl_enc_ensure(ctx, 1);
             *ctx->ptr++ = '}';
             ctx->depth--;
-            return;
+            return it.state != 0;
         }
         case T_ARRAY: {
             long idx, len;
             const VALUE *elems;
+            int callback_set = 0;
             yajl_enc_enter(ctx);
             len = RARRAY_LEN(obj);
             if (len == 0) {
@@ -811,7 +846,7 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
                 ctx->ptr[1] = ']';
                 ctx->ptr += 2;
                 ctx->depth--;
-                return;
+                return 0;
             }
             if (len > 64 && (size_t)len < (size_t)LONG_MAX / 4) {
                 /* Each element needs at least 2 bytes (value + comma). */
@@ -905,7 +940,11 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
                         yajl_enc_ensure(ctx, 1);
                         *ctx->ptr++ = ',';
                     }
-                    yajl_enc_value_fast(ctx, elem);
+                    if (RB_UNLIKELY(yajl_enc_value_fast(ctx, elem))) {
+                        yajl_enc_array_rest(ctx, obj, idx + 1);
+                        callback_set = 1;
+                        goto array_done;
+                    }
                     /* A custom #to_s / #to_json may have mutated or grown the array. */
                     len = RARRAY_LEN(obj);
                     elems = RARRAY_CONST_PTR(obj);
@@ -916,46 +955,46 @@ static void yajl_enc_value_fast(yajl_enc_ctx *ctx, VALUE obj)
             yajl_enc_ensure(ctx, 1);
             *ctx->ptr++ = ']';
             ctx->depth--;
-            return;
+            return callback_set;
         }
         case T_STRING:
             yajl_enc_string_plain(ctx, (const unsigned char *)RSTRING_PTR(obj), (size_t)RSTRING_LEN(obj));
             RB_GC_GUARD(obj);
-            return;
+            return 0;
         case T_FIXNUM:
             yajl_enc_ensure(ctx, 24);
             ctx->ptr = yajl_enc_write_long(ctx->ptr, FIX2LONG(obj));
-            return;
+            return 0;
         case T_NIL:
             yajl_enc_ensure(ctx, 4);
             memcpy(ctx->ptr, "null", 4);
             ctx->ptr += 4;
-            return;
+            return 0;
         case T_TRUE:
             yajl_enc_ensure(ctx, 4);
             memcpy(ctx->ptr, "true", 4);
             ctx->ptr += 4;
-            return;
+            return 0;
         case T_FALSE:
             yajl_enc_ensure(ctx, 5);
             memcpy(ctx->ptr, "false", 5);
             ctx->ptr += 5;
-            return;
+            return 0;
         case T_FLOAT:
             yajl_enc_float(ctx, obj);
-            return;
+            return *ctx->on_progress != Qnil;
         case T_BIGNUM:
             yajl_enc_number_to_s(ctx, obj);
-            return;
+            return *ctx->on_progress != Qnil;
         case T_SYMBOL: {
             VALUE s = rb_sym2str(obj);
             yajl_enc_string_plain(ctx, (const unsigned char *)RSTRING_PTR(s), (size_t)RSTRING_LEN(s));
             RB_GC_GUARD(s);
-            return;
+            return 0;
         }
         default:
             yajl_enc_custom_object(ctx, obj);
-            return;
+            return *ctx->on_progress != Qnil;
     }
 }
 
@@ -966,25 +1005,25 @@ static int yajl_enc_hash_full_i(VALUE key, VALUE val, VALUE arg)
     yajl_enc_hash_iter *it = (yajl_enc_hash_iter *)arg;
     yajl_enc_ctx *ctx = it->ctx;
 
+    if (!RB_TYPE_P(key, T_STRING)) {
+        key = yajl_enc_key_to_s(ctx, key);
+    }
+    /* As in 1.4, once the key is a String. */
     yajl_enc_maybe_flush(ctx);
 
-    if (!it->first) {
+    if (!(it->state & YAJL_ENC_FIRST_ENTRY)) {
         yajl_enc_ensure(ctx, 2);
         *ctx->ptr++ = ',';
         if (ctx->pretty) *ctx->ptr++ = '\n';
     } else {
-        it->first = 0;
+        it->state &= ~YAJL_ENC_FIRST_ENTRY;
     }
     if (ctx->pretty) {
         yajl_enc_write_indent(ctx, ctx->depth);
     }
 
-    if (RB_LIKELY(RB_TYPE_P(key, T_STRING))) {
-        yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(key), (size_t)RSTRING_LEN(key), ctx->html_safe ? 1 : 0);
-        RB_GC_GUARD(key);
-    } else {
-        yajl_enc_non_string_key(ctx, key, ctx->html_safe ? 1 : 0);
-    }
+    yajl_enc_string(ctx, (const unsigned char *)RSTRING_PTR(key), (size_t)RSTRING_LEN(key), ctx->html_safe ? 1 : 0);
+    RB_GC_GUARD(key);
 
     /* As in 1.4, flush before the separator that starts the next value. */
     yajl_enc_maybe_flush(ctx);
@@ -994,6 +1033,30 @@ static int yajl_enc_hash_full_i(VALUE key, VALUE val, VALUE arg)
 
     yajl_enc_value_full(ctx, val);
     return ST_CONTINUE;
+}
+
+/* Inlined, so that nested arrays don't take more of the C stack. */
+YAJL_ENC_ALWAYS_INLINE void yajl_enc_array_items(yajl_enc_ctx *ctx, VALUE obj, long idx)
+{
+    for (; idx < RARRAY_LEN(obj); idx++) {
+        /* A flush can call Ruby code that resizes the array. */
+        VALUE item = RARRAY_AREF(obj, idx);
+        yajl_enc_maybe_flush(ctx);
+        if (idx > 0) {
+            yajl_enc_ensure(ctx, 2);
+            *ctx->ptr++ = ',';
+            if (ctx->pretty) *ctx->ptr++ = '\n';
+        }
+        if (ctx->pretty) {
+            yajl_enc_write_indent(ctx, ctx->depth);
+        }
+        yajl_enc_value_full(ctx, item);
+    }
+}
+
+YAJL_ENC_NOINLINE void yajl_enc_array_rest(yajl_enc_ctx *ctx, VALUE obj, long idx)
+{
+    yajl_enc_array_items(ctx, obj, idx);
 }
 
 static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
@@ -1007,7 +1070,7 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
             if (!RHASH_EMPTY_P(obj)) {
                 yajl_enc_hash_iter it;
                 it.ctx = ctx;
-                it.first = 1;
+                it.state = YAJL_ENC_FIRST_ENTRY;
                 rb_hash_foreach(obj, yajl_enc_hash_full_i, (VALUE)&it);
             }
             ctx->depth--;
@@ -1021,25 +1084,11 @@ static void yajl_enc_value_full(yajl_enc_ctx *ctx, VALUE obj)
             return;
         }
         case T_ARRAY: {
-            long idx;
             yajl_enc_enter(ctx);
             yajl_enc_ensure(ctx, 2);
             *ctx->ptr++ = '[';
             if (ctx->pretty) *ctx->ptr++ = '\n';
-            for (idx = 0; idx < RARRAY_LEN(obj); idx++) {
-                /* A flush can call Ruby code that resizes the array. */
-                VALUE item = RARRAY_AREF(obj, idx);
-                yajl_enc_maybe_flush(ctx);
-                if (idx > 0) {
-                    yajl_enc_ensure(ctx, 2);
-                    *ctx->ptr++ = ',';
-                    if (ctx->pretty) *ctx->ptr++ = '\n';
-                }
-                if (ctx->pretty) {
-                    yajl_enc_write_indent(ctx, ctx->depth);
-                }
-                yajl_enc_value_full(ctx, item);
-            }
+            yajl_enc_array_items(ctx, obj, 0);
             ctx->depth--;
             if (ctx->pretty) {
                 yajl_enc_ensure(ctx, 1);

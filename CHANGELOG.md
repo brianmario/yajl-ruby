@@ -12,6 +12,7 @@
 * add missing GC guards in the parser and encoder, including in `#to_json` from the JSON gem compatibility API (#199, analysis by @markdascher)
 * fix one-byte read past the end of a string when escaping with `:entities` (#234, @jmestwa-coder)
 * fix read past the end of short strings when checking floats and bignums for `NaN` and `Infinity`
+* fix memory leak when reading the options given to `Yajl::Encoder.new` raises
 * fix undefined behaviour in the bundled YAJL generator from calling its internal buffer through a mismatched function pointer type, which failed under `-fsanitize=function` and CFI builds (#239, @mzfr)
 
 ### Bugs fixed
