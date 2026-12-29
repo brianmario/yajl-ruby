@@ -12,7 +12,7 @@ module Yajl
             buffer.replace(val)
             return buffer
           end
-          super(len)
+          val
         else
           nil
         end

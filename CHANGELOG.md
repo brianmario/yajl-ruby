@@ -21,7 +21,7 @@
 * fix `Yajl.load(ARGF)` hanging forever (#224), and parsing any IO with a buffer size of 0
 * fix a `Yajl::Encoder` adding leftover output to its next result after raising, or when `to_json` uses the same encoder
 * fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
-* fix `Yajl::Deflate::StreamReader#read` skipping compressed data when called without an output buffer
+* fix `#read` on the Gzip, Deflate and Bzip2 stream readers skipping data when called without an output buffer
 * add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
 
 ### Performance

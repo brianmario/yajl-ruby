@@ -1,5 +1,6 @@
 require File.expand_path(File.dirname(__FILE__) + '/../spec_helper.rb')
 require 'yajl/deflate'
+require 'yajl/gzip'
 
 describe Yajl::Deflate::StreamReader do
   it "reads each compressed chunk once when no output buffer is supplied" do
@@ -61,5 +62,19 @@ describe Yajl::Deflate::StreamReader do
         expect(described_class.parse(raw_stream, options)).to eq(:a => 1)
       end
     end
+  end
+end
+
+describe Yajl::Gzip::StreamReader do
+  it "returns what it read when no output buffer is supplied" do
+    compressed = StringIO.new
+    writer = Zlib::GzipWriter.new(compressed)
+    writer.write('{"a":1}')
+    writer.close
+
+    reader = described_class.new(StringIO.new(compressed.string))
+    expect(reader.read(3)).to eq('{"a')
+    expect(reader.read).to eq('":1}')
+    reader.close
   end
 end
