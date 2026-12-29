@@ -171,6 +171,7 @@ static void yajl_fire_callback(yajl_parser_wrapper * wrapper, VALUE val) {
     wrapper->interrupted--;
     yajl_use_builder(wrapper);
     wrapper->parser->bytesConsumed = consumed;
+    wrapper->internalEncoding = rb_default_internal_encoding();
 }
 
 /* Counts a value completed with no callback to take it. A parser may only find one, except that
@@ -1284,6 +1285,19 @@ static VALUE rb_yajl_parser_init(int argc, VALUE * argv, VALUE self) {
     return self;
 }
 
+/* A new buffer for IO#read, as long as the reads it's for, and cleared. */
+static VALUE yajl_read_buffer(long size) {
+    VALUE buffer = rb_str_new(0, size);
+    memset(RSTRING_PTR(buffer), 0, size);
+    return buffer;
+}
+
+/* The String to parse, which has to stay as it is until the end. A callback can change the one it
+ * came from, so parse a frozen copy then. A long String shares its bytes with the copy. */
+static VALUE yajl_steady_input(yajl_parser_wrapper * wrapper, VALUE str) {
+    return wrapper->parse_complete_callback == Qnil ? str : rb_str_new_frozen(str);
+}
+
 /*
  * Document-method: parse
  *
@@ -1335,17 +1349,23 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
             }
         }
         wrapper->used = 1;
+        input = yajl_steady_input(wrapper, input);
         cptr = RSTRING_PTR(input);
         len = (unsigned int)RSTRING_LEN(input);
         yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
         RB_GC_GUARD(input);  /* Compaction could move a short String's bytes while they're parsed */
     } else if (rb_respond_to(input, intern_io_read)) {
-        VALUE parsed = rb_str_new(0, FIX2LONG(rbufsize));
+        VALUE parsed = yajl_read_buffer(FIX2LONG(rbufsize));
+        VALUE chunk;
         wrapper->used = 1;
-        while (rb_funcall(input, intern_io_read, 2, rbufsize, parsed) != Qnil) {
-            cptr = RSTRING_PTR(parsed);
-            len = (unsigned int)RSTRING_LEN(parsed);
+        while ((chunk = rb_funcall(input, intern_io_read, 2, rbufsize, parsed)) != Qnil) {
+            wrapper->internalEncoding = rb_default_internal_encoding();
+            /* It can return a String of its own, or fill the buffer and return something else. */
+            chunk = yajl_steady_input(wrapper, RB_TYPE_P(chunk, T_STRING) ? chunk : parsed);
+            cptr = RSTRING_PTR(chunk);
+            len = (unsigned int)RSTRING_LEN(chunk);
             yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
+            RB_GC_GUARD(chunk);
             /* An empty read isn't always the end. A stream that decompresses its source, say, can
              * return "" until it has read enough. It is the end for ARGF, which never returns nil
              * when it's given a buffer, and a size of 0 would read "" forever. */
@@ -1396,6 +1416,7 @@ static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk) {
         if (TYPE(chunk) != T_STRING) {
             rb_raise(cParseError, "chunk must be a string");
         }
+        chunk = yajl_steady_input(wrapper, chunk);
         cptr = RSTRING_PTR(chunk);
         wrapper->internalEncoding = rb_default_internal_encoding();
         wrapper->used = 1;
@@ -1466,8 +1487,13 @@ static yajl_event_t yajl_event_stream_next(yajl_event_stream_t parser, int pop) 
             //printf("reading offset %d size %ld\n", parser->offset, RSTRING_LEN(parser->buffer));
 
             // Refill the buffer
-            rb_funcall(parser->stream, intern_io_read, 2, INT2FIX(RSTRING_LEN(parser->buffer)), parser->buffer);
-            if (RSTRING_LEN(parser->buffer) == 0) {
+            VALUE chunk = rb_funcall(parser->stream, intern_io_read, 2, INT2FIX(RSTRING_LEN(parser->buffer)), parser->buffer);
+            if (chunk != parser->buffer && RB_TYPE_P(chunk, T_STRING)) {
+                // It returned a String of its own.
+                rb_str_replace(parser->buffer, chunk);
+            }
+            // At the end, the buffer can still hold what was read before.
+            if (chunk == Qnil || RSTRING_LEN(parser->buffer) == 0) {
                 yajl_event_t event = {
                     .token = yajl_tok_eof,
                 };
@@ -1613,14 +1639,16 @@ static VALUE rb_yajl_projector_filter_object_subtree(yajl_event_stream_t parser,
             goto peek_comma;
         }
 
-        yajl_event_t value_event = yajl_event_stream_next(parser, 1);
-
+        // The schema can run Ruby code that changes the buffer, so ask it before the value is read,
+        // which can point into the buffer.
         VALUE key_schema;
         if (schema == Qnil) {
             key_schema = Qnil;
         } else {
             key_schema = rb_hash_aref(schema, key);
         }
+
+        yajl_event_t value_event = yajl_event_stream_next(parser, 1);
 
         VALUE val = rb_yajl_projector_filter(parser, key_schema, value_event);
 
@@ -1824,7 +1852,7 @@ static VALUE rb_yajl_projector_project(VALUE self, VALUE schema) {
     VALUE stream = rb_iv_get(self, "@stream");
 
     long buffer_size = FIX2LONG(rb_iv_get(self, "@buffer_size"));
-    VALUE buffer = rb_str_new(0, buffer_size);
+    VALUE buffer = yajl_read_buffer(buffer_size);
 
     struct yajl_event_stream_s parser = {
         .funcs = &rb_alloc_funcs,

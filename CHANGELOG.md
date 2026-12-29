@@ -17,6 +17,9 @@
 ### Bugs fixed
 * fix `:entities` corrupting valid UTF-8: characters starting with the byte 0xE2 other than U+2028 and U+2029, such as `€` and curly quotes, produced output the parser rejects
 * fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` to a block or `on_parse_complete` (#63)
+* fix parsing and projecting from an IO whose `#read` returns a String of its own instead of filling the buffer it's given
+* fix `Yajl::Projector` reading the last chunk again and again when `#read` returns `nil` and leaves it in the buffer
+* fix wrong values or errors when a callback changes the String being parsed, or a `Yajl::Projector` schema changes the read buffer
 * fix `Yajl.load(ARGF)` hanging forever (#224), and parsing any IO with a buffer size of 0
 * fix a `Yajl::Encoder` adding leftover output to its next result after raising, or when `to_json` uses the same encoder
 * fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)

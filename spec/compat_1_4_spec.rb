@@ -114,6 +114,40 @@ describe "Compatibility with 1.4" do
     end
   end
 
+  context "when Encoding.default_internal changes during a parse" do
+    around do |example|
+      internal, verbose, $VERBOSE = Encoding.default_internal, $VERBOSE, nil
+      begin
+        Encoding.default_internal = nil
+        example.run
+      ensure
+        Encoding.default_internal = internal
+        $VERBOSE = verbose
+      end
+    end
+
+    it "should use the new one for the values after a callback" do
+      strings = []
+      parser = Yajl::Parser.new
+      parser.on_parse_complete = lambda do |value|
+        strings.concat(value.to_a.flatten)
+        Encoding.default_internal = Encoding::UTF_16LE
+      end
+      parser << '{"a":"b"}{"c":"d"}["e"]'
+      expect(strings.map(&:encoding)).to eq([Encoding::UTF_8] * 2 + [Encoding::UTF_16LE] * 3)
+    end
+
+    it "should use the new one for the values after a read" do
+      chunks = ['["a",', '"b"]']
+      io = Object.new
+      io.define_singleton_method(:read) do |_size, buffer|
+        Encoding.default_internal = Encoding::UTF_16LE if chunks.size == 1
+        (chunk = chunks.shift) && buffer.replace(chunk)
+      end
+      expect(Yajl::Parser.new.parse(io).map(&:encoding)).to eq([Encoding::UTF_8, Encoding::UTF_16LE])
+    end
+  end
+
   context "after a callback raises" do
     # Gives a new parser each piece, with a callback that raises for its second value. Returns the
     # values, with the class of any error in the place where it was raised.
