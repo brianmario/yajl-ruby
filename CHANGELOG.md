@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.6 (December 29th, 2026)
+* fix parsing and projecting from an IO whose `#read` returns a String of its own instead of filling the buffer it's given
+* fix wrong values or errors when a callback changes the String being parsed, or a `Yajl::Projector` schema changes the read buffer
+
 ## 1.4.5 (December 18th, 2026)
 * security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
   * fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
