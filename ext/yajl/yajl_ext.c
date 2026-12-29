@@ -825,6 +825,11 @@ YAJL_EXT_INLINE VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char 
 }
 #endif
 
+/* Like String#to_sym. Unlike the Symbols rb_intern3 makes, the GC can free these. */
+YAJL_EXT_INLINE VALUE yajl_make_symbol(const char * ptr, unsigned int len) {
+    return rb_str_intern(rb_utf8_str_new(ptr, len));
+}
+
 YAJL_EXT_NOINLINE VALUE yajl_hash_key_slow(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
     if (wrapper->symbolizeKeys) {
         if (RB_LIKELY(len <= KEY_CACHE_MAX_LEN && !wrapper->stackOnly)) {
@@ -849,12 +854,12 @@ YAJL_EXT_NOINLINE VALUE yajl_hash_key_slow(yajl_parser_wrapper * wrapper, const 
                     return k1;
                 }
             }
-            sym = ID2SYM(rb_intern3(ptr, len, utf8Encoding));
+            sym = yajl_make_symbol(ptr, len);
             slot[1] = k0;
             slot[0] = sym;
             return sym;
         }
-        return ID2SYM(rb_intern3(ptr, len, utf8Encoding));
+        return yajl_make_symbol(ptr, len);
     }
     {
         VALUE keyStr = rb_utf8_str_new(ptr, len);

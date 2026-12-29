@@ -72,6 +72,22 @@ describe "One-off JSON examples" do
     expect(Yajl::Parser.parse('{"key": 1234}', :symbolize_keys => true)).to eq({:key => 1234})
   end
 
+  it "should let the GC free symbolized keys" do
+    options = {:symbolize_keys => true}
+    parsers = {
+      :short => lambda { |json| Yajl::Parser.parse(json, options) },
+      :long => lambda { |json| Yajl::Parser.parse(json + " " * 100, options) },
+      :io => lambda { |json| Yajl::Parser.parse(StringIO.new(json), options) },
+      :chunk => lambda { |json| Yajl::Parser.new(options).tap { |parser| parser.on_parse_complete = lambda { |_| } } << json }
+    }
+    parsers.each do |name, parse|
+      before = Symbol.all_symbols.size
+      5_000.times { |i| parse.call(%({"gc_#{name}_#{i}": 1})) }
+      GC.start
+      expect(Symbol.all_symbols.size - before).to be < 2_500
+    end
+  end
+
   it "should parse using it's class method, from a utf-8 string with multibyte characters, with symbolized keys" do
     expect(Yajl::Parser.parse('{"日本語": 1234}', :symbolize_keys => true)).to eq({:"日本語" => 1234})
   end
