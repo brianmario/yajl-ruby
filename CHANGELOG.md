@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 (December 25th, 2026)
+## 1.5.0 (December 29th, 2026)
 
 ### Crashes fixed
 * fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
@@ -17,9 +17,7 @@
 ### Bugs fixed
 * fix `:entities` corrupting valid UTF-8: characters starting with the byte 0xE2 other than U+2028 and U+2029, such as `€` and curly quotes, produced output the parser rejects
 * fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` to a block or `on_parse_complete` (#63)
-* fix parsing and projecting from an IO whose `#read` returns a String of its own instead of filling the buffer it's given
 * fix `Yajl::Projector` reading the last chunk again and again when `#read` returns `nil` and leaves it in the buffer
-* fix wrong values or errors when a callback changes the String being parsed, or a `Yajl::Projector` schema changes the read buffer
 * fix `Yajl.load(ARGF)` hanging forever (#224), and parsing any IO with a buffer size of 0
 * fix a `Yajl::Encoder` adding leftover output to its next result after raising, or when `to_json` uses the same encoder
 * fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
@@ -50,6 +48,10 @@
 * remove code for Rubies older than the required 2.6, and for Rubinius
 * test Ruby 2.6 through 4.1 in CI, including Ruby 4.0 and 4.1 on macOS
 * replace the README's outdated 2010 benchmark tables with current Ruby 4.0 / `json` 3.2 comparisons (#112)
+
+## 1.4.6 (December 29th, 2026)
+* fix parsing and projecting from an IO whose `#read` returns a String of its own instead of filling the buffer it's given
+* fix wrong values or errors when a callback changes the String being parsed, or a `Yajl::Projector` schema changes the read buffer
 
 ## 1.4.5 (December 21st, 2026)
 * security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
