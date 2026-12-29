@@ -1,8 +1,9 @@
 # Changelog
 
 ## 1.4.6 (December 29th, 2026)
-* fix parsing and projecting from an IO whose `#read` returns a String of its own instead of filling the buffer it's given
-* fix wrong values or errors when a callback changes the String being parsed, or a `Yajl::Projector` schema changes the read buffer
+* security fixes for two memory bugs. Input alone can't cause either of them:
+  * fix `Yajl::Parser` and `Yajl::Projector` parsing uninitialized memory when an IO's `#read` leaves the buffer it's given untouched, such as when it returns a String of its own. On Ruby 3.4 and older, results and error messages could contain data from freed objects. A String that `#read` returns is now what gets parsed
+  * fix `Yajl::Parser` reading freed memory when an `on_parse_complete` callback or block changes the String being parsed. It now goes on with the String as it was. `Yajl::Projector` had the same problem when a schema's Ruby code changed the read buffer
 
 ## 1.4.5 (December 18th, 2026)
 * security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
