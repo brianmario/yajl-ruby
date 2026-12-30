@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 (December 29th, 2026)
+## 1.5.0 (unreleased)
 
 ### Crashes fixed
 * fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
@@ -46,11 +46,12 @@
 ### Behaviour changes
 * `Yajl::Parser.parse` and `Yajl::Encoder.encode` now report `-1` instead of `-2` for `Method#arity`, and `Method#parameters` no longer names their arguments, because they are implemented in C. Both still require at least one argument
 * deprecation warnings now go to stderr rather than stdout
-* `yajl/json_gem` now prints a deprecation warning
+* `yajl/json_gem` now prints a deprecation warning, and is going to be removed in 2.0
 
 ### Compatibility and packaging
 * build with compilers that don't accept GCC's flags, such as MSVC (#236, @hsbt)
 * the gem no longer includes specs, benchmarks or examples, taking it from 558 KB to about 100 KB (#103, #160)
+* include YAJL's BSD license in `LICENSE` and the gemspec
 * building the gem no longer needs git, and the gemspec can be loaded from any directory (#223)
 * remove code for Rubies older than the required 2.6, and for Rubinius
 * test Ruby 2.6 through 4.1 in CI, including Ruby 4.0 and 4.1 on macOS

@@ -3,7 +3,7 @@ require_relative 'lib/yajl/version'
 Gem::Specification.new do |s|
   s.name = %q{yajl-ruby}
   s.version = Yajl::VERSION
-  s.license = "MIT"
+  s.licenses = ["MIT", "BSD-3-Clause"] # BSD for the bundled YAJL
   s.authors = ["Brian Lopez", "Lloyd Hilaiel"]
   s.email = %q{seniorlopez@gmail.com}
   s.extensions = ["ext/yajl/extconf.rb"]
@@ -12,7 +12,10 @@ Gem::Specification.new do |s|
   end
   s.homepage = %q{https://github.com/brianmario/yajl-ruby}
   s.metadata = {
+    "bug_tracker_uri" => "https://github.com/brianmario/yajl-ruby/issues",
     "changelog_uri" => "https://github.com/brianmario/yajl-ruby/blob/master/CHANGELOG.md",
+    "documentation_uri" => "https://www.rubydoc.info/gems/yajl-ruby",
+    "rubygems_mfa_required" => "true",
     "source_code_uri" => "https://github.com/brianmario/yajl-ruby",
   }
   s.require_paths = ["lib"]

@@ -2,7 +2,7 @@
 
 This gem is a C binding to the excellent YAJL JSON parsing and generation library.
 
-You can read more info at the project's website http://lloyd.github.com/yajl or check out its code at http://github.com/lloyd/yajl.
+You can read more info at the project's website https://lloyd.github.io/yajl/ or check out its code at http://github.com/lloyd/yajl.
 
 ## Features
 
@@ -12,7 +12,7 @@ You can read more info at the project's website http://lloyd.github.com/yajl or 
 
 ### Deprecated
 
-These still work, but print a warning when required, and are expected to be removed in 2.0:
+These still work, but print a warning when required, and are going to be removed in 2.0:
 
 * Compressed stream parsing and encoding for Bzip2, Gzip and Deflate
 * `Yajl::HttpStream`, a basic HTTP client which parses JSON directly off the response body *as it's being received*. It doesn't support HTTPS unless you give it your own socket.
@@ -131,10 +131,8 @@ Since yajl-ruby parses JSON as a stream, supporting APIs like Twitter's Streamin
 You can simply supply a block to `Yajl::HttpStream.get`, which is used as the callback for when a JSON object has been
 unserialized off the stream. For the case of this Twitter Streaming API call, the callback gets fired a few times a second (depending on your connection speed).
 The code below is all that's needed to make the request and stream unserialized Ruby hashes off the response, continuously.
-You'll note that I've enabled the :symbolize_keys parser option as well. Doing so is much more efficient for parsing JSON streams with
-lots of repetitive keys - for things like result sets or multiple API requests - than the same parse with string keys.
-This is because Ruby will reuse (and never GC) its symbol table. Be that as it may, if you want to parse JSON strings with random key names
-it's much better to leave string keys enabled (the default), so they can get GC'd later.
+You'll note that I've enabled the :symbolize_keys parser option as well, which gives you hashes with symbol keys. Both kinds of keys
+get reused when they repeat, and garbage collected once nothing uses them.
 
 ``` ruby
 require 'uri'
@@ -244,7 +242,7 @@ Meaning the following should be perfectly safe:
 
 ## JSON gem Compatibility API
 
-This API is deprecated and may be removed in 2.0. New code should use the json gem directly.
+This API is deprecated and going to be removed in 2.0. New code should use the json gem directly.
 
 The JSON gem compatibility API isn't enabled by default. You have to explicitly require it like so:
 
@@ -287,7 +285,9 @@ Performance varies by document shape, Ruby version, and compiler. The scripts in
 
 ## Third Party Sources Bundled
 
-This project includes code from the BSD licensed yajl project, copyright 2007-2009 Lloyd Hilaiel
+This project includes code from the BSD licensed yajl project, copyright 2010 Lloyd Hilaiel. Its notice is in [LICENSE](LICENSE).
+
+Floats are written with Junekey Jeon's [Dragonbox](https://github.com/jk-jeon/dragonbox) algorithm, and read with the Eisel-Lemire algorithm by Michael Eisel and Daniel Lemire.
 
 ## Special Thanks & Contributors
 
