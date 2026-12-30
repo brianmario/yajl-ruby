@@ -825,9 +825,11 @@ YAJL_EXT_INLINE VALUE yajl_cached_key(yajl_parser_wrapper * wrapper, const char 
 }
 #endif
 
-/* Like String#to_sym. Unlike the Symbols rb_intern3 makes, the GC can free these. */
+/* Like String#to_sym, but only makes a String if the Symbol doesn't exist yet. Unlike the Symbols
+ * rb_intern3 makes, the GC can free these. */
 YAJL_EXT_INLINE VALUE yajl_make_symbol(const char * ptr, unsigned int len) {
-    return rb_str_intern(rb_utf8_str_new(ptr, len));
+    VALUE sym = rb_check_symbol_cstr(ptr, len, utf8Encoding);
+    return RB_LIKELY(sym != Qnil) ? sym : rb_str_intern(rb_utf8_str_new(ptr, len));
 }
 
 YAJL_EXT_NOINLINE VALUE yajl_hash_key_slow(yajl_parser_wrapper * wrapper, const char * ptr, unsigned int len) {
