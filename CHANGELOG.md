@@ -18,6 +18,8 @@
 ### Bugs fixed
 * fix `:entities` corrupting valid UTF-8: characters starting with the byte 0xE2 other than U+2028 and U+2029, such as `€` and curly quotes, produced output the parser rejects
 * fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` to a block or `on_parse_complete` (#63)
+* fix `Yajl::Projector` rejecting arrays with an escaped string after the first element, such as `["a", "b\n"]`
+* fix input over 4 GB being cut short without an error. Its length was taken modulo 4 GB
 * fix `Yajl::Projector` reading the last chunk again and again when `#read` returns `nil` and leaves it in the buffer
 * fix `Yajl.load(ARGF)` hanging forever (#224), and parsing any IO with a buffer size of 0
 * fix a `Yajl::Encoder` adding leftover output to its next result after raising, or when `to_json` uses the same encoder

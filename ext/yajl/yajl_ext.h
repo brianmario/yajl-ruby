@@ -48,7 +48,7 @@ static const rb_data_type_t yajl_parser_wrapper_type, yajl_encoder_wrapper_type;
 static VALUE yajl_encode_direct(VALUE obj, int pretty, const char *indent, size_t indent_len,
                                 int html_safe, VALUE terminator, VALUE io, const VALUE *on_progress, VALUE blk);
 static VALUE yajl_encode_plain(VALUE obj);
-static void yajl_parse_chunk(const unsigned char * chunk, unsigned int len, yajl_handle parser);
+static void yajl_parse_chunk(const unsigned char * chunk, size_t len, yajl_handle parser);
 
 static int yajl_found_null(void * ctx);
 static int yajl_found_boolean(void * ctx, int boolean);

@@ -524,6 +524,14 @@ EOJ
   end
 
   # Building a container recurses in C, so deep nesting used to overflow the stack and crash the process.
+  it "should accept strings with escapes anywhere in an array" do
+    json = '{"a": ["x", "y\\n", "\\u00e9", 1.5, ["\\t", "\\""]], "b": 1}'
+    [1, 7, 4096].each do |buffer_size|
+      projector = Yajl::Projector.new(StringIO.new(json), buffer_size)
+      expect(projector.project({"a" => nil})).to eql({"a" => Yajl::Parser.parse(json)["a"]})
+    end
+  end
+
   describe "nesting depth" do
     def nested_arrays(depth)
       "[" * depth + "]" * depth

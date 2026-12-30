@@ -559,7 +559,7 @@ static const rb_data_type_t yajl_parser_wrapper_type = {
     RUBY_TYPED_FREE_IMMEDIATELY /* yajl_parser_wrapper_free only frees memory */
 };
 
-void yajl_parse_chunk(const unsigned char * chunk, unsigned int len, yajl_handle parser) {
+static void yajl_parse_piece(const unsigned char * chunk, unsigned int len, yajl_handle parser) {
     yajl_status stat;
 
     stat = yajl_parse(parser, chunk, len);
@@ -576,6 +576,16 @@ void yajl_parse_chunk(const unsigned char * chunk, unsigned int len, yajl_handle
         VALUE errobj = rb_exc_new2(cParseError, (const char*) str);
         rb_exc_raise(errobj);
     }
+}
+
+void yajl_parse_chunk(const unsigned char * chunk, size_t len, yajl_handle parser) {
+    /* YAJL counts in unsigned ints, so it gets anything longer in pieces. */
+    while (len > UINT_MAX) {
+        yajl_parse_piece(chunk, 1U << 30, parser);
+        chunk += 1U << 30;
+        len -= 1U << 30;
+    }
+    yajl_parse_piece(chunk, (unsigned int)len, parser);
 }
 
 /* YAJL Callbacks */
@@ -1271,7 +1281,7 @@ static VALUE rb_yajl_parser_s_parse(int argc, VALUE * argv, VALUE klass) {
                 return result;
             }
             /* Error or multi-document string: fall through to yajl for exact error reporting. */
-            yajl_parse_chunk((const unsigned char *)RSTRING_PTR(input), (unsigned int)RSTRING_LEN(input),
+            yajl_parse_chunk((const unsigned char *)RSTRING_PTR(input), RSTRING_LEN(input),
                              yajl_parser_handle(wrapper));
             yajl_parse_complete(yajl_parser_handle(wrapper));
             result = yajl_take_result(wrapper);
@@ -1341,7 +1351,7 @@ static VALUE yajl_steady_input(yajl_parser_wrapper * wrapper, VALUE str) {
 static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
     yajl_parser_wrapper * wrapper;
     VALUE rbufsize, input, blk;
-    unsigned int len;
+    long len;
     const char * cptr;
 
     GetParser(self, wrapper);
@@ -1370,7 +1380,7 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
         wrapper->used = 1;
         input = yajl_steady_input(wrapper, input);
         cptr = RSTRING_PTR(input);
-        len = (unsigned int)RSTRING_LEN(input);
+        len = RSTRING_LEN(input);
         yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
         RB_GC_GUARD(input);  /* Compaction could move a short String's bytes while they're parsed */
     } else if (rb_respond_to(input, intern_io_read)) {
@@ -1382,7 +1392,7 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
             /* It can return a String of its own, or fill the buffer and return something else. */
             chunk = yajl_steady_input(wrapper, RB_TYPE_P(chunk, T_STRING) ? chunk : parsed);
             cptr = RSTRING_PTR(chunk);
-            len = (unsigned int)RSTRING_LEN(chunk);
+            len = RSTRING_LEN(chunk);
             yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
             RB_GC_GUARD(chunk);
             /* An empty read isn't always the end. A stream that decompresses its source, say, can
@@ -1423,7 +1433,7 @@ static VALUE rb_yajl_parser_parse(int argc, VALUE * argv, VALUE self) {
  */
 static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk) {
     yajl_parser_wrapper * wrapper;
-    unsigned int len;
+    long len;
 
     GetParser(self, wrapper);
     if (NIL_P(chunk)) {
@@ -1439,7 +1449,7 @@ static VALUE rb_yajl_parser_parse_chunk(VALUE self, VALUE chunk) {
         cptr = RSTRING_PTR(chunk);
         wrapper->internalEncoding = rb_default_internal_encoding();
         wrapper->used = 1;
-        len = (unsigned int)RSTRING_LEN(chunk);
+        len = RSTRING_LEN(chunk);
         yajl_parse_chunk((const unsigned char*)cptr, len, yajl_parser_handle(wrapper));
         RB_GC_GUARD(chunk);
     } else {
@@ -1616,7 +1626,7 @@ static VALUE rb_yajl_projector_filter_array_subtree(yajl_event_stream_t parser, 
             assert(event.token == yajl_tok_comma);
 
             event = yajl_event_stream_next(parser, 0);
-            if (!(event.token == yajl_tok_string || event.token == yajl_tok_integer || event.token == yajl_tok_double || event.token == yajl_tok_null || event.token == yajl_tok_bool || event.token == yajl_tok_left_bracket || event.token == yajl_tok_left_brace)) {
+            if (!(event.token == yajl_tok_string || event.token == yajl_tok_string_with_escapes || event.token == yajl_tok_integer || event.token == yajl_tok_double || event.token == yajl_tok_null || event.token == yajl_tok_bool || event.token == yajl_tok_left_bracket || event.token == yajl_tok_left_brace)) {
                 rb_raise(cParseError, "read a comma, expected a value to follow, actually read %s", yajl_tok_name(event.token));
             }
         } else if (event.token != yajl_tok_right_brace) {
@@ -1765,21 +1775,7 @@ static VALUE rb_yajl_projector_build_simple_value(yajl_event_stream_t parser, ya
             }
         case yajl_tok_integer:;
         case yajl_tok_double:;
-            char *buf = (char *)malloc(event.len + 1);
-            buf[event.len] = 0;
-            memcpy(buf, event.buf, event.len);
-
-            VALUE val;
-            if (memchr(buf, '.', event.len) ||
-                memchr(buf, 'e', event.len) ||
-                memchr(buf, 'E', event.len)) {
-                val = rb_float_new(strtod(buf, NULL));
-            } else {
-                val = rb_cstr2inum(buf, 10);
-            }
-            free(buf);
-
-            return val;
+            return yajl_make_number(event.buf, event.len);
 
         case yajl_tok_string:;
         case yajl_tok_string_with_escapes:;
@@ -1819,6 +1815,7 @@ static VALUE rb_yajl_projector_build_string(yajl_event_stream_t parser, yajl_eve
             yajl_buf strBuf = yajl_buf_alloc(parser->funcs);
             yajl_string_decode(strBuf, (const unsigned char *)event.buf, event.len);
             if (yajl_buf_err(strBuf)) {
+                yajl_buf_free(strBuf);
                 rb_raise(cParseError, "YAJL internal error: failed to allocate memory");
             }
 
