@@ -25,6 +25,8 @@
 * fix `#read` on the Gzip, Deflate and Bzip2 stream readers skipping data when called without an output buffer
 * fix `:symbolize_keys` creating Symbols that are never garbage collected
 * fix `Yajl::HttpStream` ending the request headers after `Accept-Encoding` or `Authorization`, so that later ones were sent as part of the body, and counting `Content-Length` in characters instead of bytes
+* fix the `StreamWriter.encode` helpers: Gzip and Bzip2 left the compressed data unfinished, and Deflate raised `TypeError`. They now write a complete stream and leave the IO open
+* fix `Yajl::Deflate::StreamWriter#write` throwing away compressed data
 * add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
 
 ### Performance

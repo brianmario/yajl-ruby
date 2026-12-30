@@ -6,7 +6,11 @@ module Yajl
       #
       # Look up Yajl::Encoder#encode for parameter documentation
       def self.encode(obj, io)
-        Yajl::Encoder.new.encode(obj, new(io))
+        writer = new(io)
+        Yajl::Encoder.new.encode(obj, writer)
+        # Writes the rest, and leaves the IO open.
+        writer.finish
+        nil
       end
     end
   end
