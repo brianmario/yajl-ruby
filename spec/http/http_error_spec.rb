@@ -11,7 +11,7 @@ require 'yajl/http_stream'
 describe "Yajl HTTP error" do
   before do
     @uri = 'file://' + File.expand_path(File.dirname(__FILE__) + "/fixtures/http/http.error.dump")
-    @request = File.new(File.expand_path(File.dirname(__FILE__) + "/fixtures/http.error.dump"), 'r')
+    @request = File.new(File.expand_path(File.dirname(__FILE__) + "/fixtures/http.error.dump"), 'rb')
     allow(TCPSocket).to receive(:new).and_return(@request)
     allow(@request).to receive(:write)
     begin

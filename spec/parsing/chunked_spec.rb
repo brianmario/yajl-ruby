@@ -165,8 +165,9 @@ describe "Chunked parser" do
   end
 
   it "should keep hold of its input and block while the GC compacts" do
-    # Ruby 3.2 corrupts Strings under this much compaction without any help.
-    skip "no usable GC.auto_compact on this Ruby" if !GC.respond_to?(:auto_compact=) || RUBY_VERSION.start_with?("3.2.")
+    # Ruby 3.2 corrupts Strings under this much compaction without any help, and 3.1 crashes on Windows.
+    broken = RUBY_VERSION.start_with?("3.2.") || (RUBY_VERSION.start_with?("3.1.") && RUBY_PLATFORM.include?("mingw"))
+    skip "no usable GC.auto_compact on this Ruby" if !GC.respond_to?(:auto_compact=) || broken
 
     # In another process because that has less for GC.stress to go through.
     script = <<-'RUBY'
