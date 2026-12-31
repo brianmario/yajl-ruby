@@ -1,3 +1,5 @@
+require 'stringio'
+
 module Yajl
   module Deflate
     # This is a wrapper around Zlib::Inflate, creating a #read method that adheres
@@ -10,16 +12,12 @@ module Yajl
         super(options)
       end
 
-      # A helper method to allow use similar to IO#read
+      # A helper method to allow use similar to IO#read. This returns "" when a zlib header or part of
+      # a compressed block is all there was to read. Only nil means the end.
       def read(len=nil, buffer=nil)
         if val = @io.read(len)
-          unless buffer.nil?
-            buffer.replace(inflate(val))
-            return buffer
-          end
-          inflate(@io.read(len))
-        else
-          nil
+          data = inflate(val)
+          buffer.nil? ? data : buffer.replace(data)
         end
       end
 
@@ -34,7 +32,7 @@ module Yajl
         if options.is_a?(Hash)
           deflate_options = options.delete(:deflate_options)
           Yajl::Parser.new(options).parse(new(input, deflate_options), buffer_size, &block)
-        elsif options.is_a?(Fixnum)
+        elsif options.is_a?(Integer)
           Yajl::Parser.new.parse(new(input, options), buffer_size, &block)
         end
       end

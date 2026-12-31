@@ -31,6 +31,8 @@
  */ 
 
 #include "yajl_lex.h"
+#include "yajl_swar.h"
+#include "yajl_utf8.h"
 #include "yajl_buf.h"
 
 #include <stdlib.h>
@@ -106,10 +108,21 @@ struct yajl_lexer_t {
     yajl_alloc_funcs * alloc;
 };
 
+/* The lexer is compiled twice. With useBuf, readChar first drains the lex buffer, which holds the
+ * start of a token that began in an earlier chunk. Without it, readChar reads the text directly,
+ * which is the usual case and the fast one. yajl_lex_lex picks the version by bufInUse. */
 #define readChar(lxr, txt, off)                      \
-    (((lxr)->bufInUse && yajl_buf_len((lxr)->buf) && lxr->bufOff < yajl_buf_len((lxr)->buf)) ? \
+    ((useBuf && (lxr)->bufInUse && yajl_buf_len((lxr)->buf) && lxr->bufOff < yajl_buf_len((lxr)->buf)) ? \
      (*((const unsigned char *) yajl_buf_data((lxr)->buf) + ((lxr)->bufOff)++)) : \
      ((txt)[(*(off))++]))
+
+#if defined(__GNUC__) || defined(__clang__)
+#define YAJL_LEX_INLINE static inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define YAJL_LEX_INLINE static __forceinline
+#else
+#define YAJL_LEX_INLINE static inline
+#endif
 
 #define unreadChar(lxr, off) ((*(off) > 0) ? (*(off))-- : ((lxr)->bufOff--))
 
@@ -201,6 +214,30 @@ static const char charLookupTable[256] =
        0      , 0      , 0      , 0      , 0      , 0      , 0      , 0
 };
 
+/* For yajl_lex_string's fast scan: STR_STOP marks bytes the scan must stop at ('"', backslash and
+ * control chars), STR_HIGH the bytes that start or continue a multibyte UTF-8 char. */
+#define STR_STOP 1
+#define STR_HIGH 2
+static const unsigned char stringScanTable[256] =
+{
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+};
+
 /** process a variable length utf8 encoded codepoint.
  *
  *  returns:
@@ -214,10 +251,10 @@ static const char charLookupTable[256] =
  *  invalid utf8 */
 #define UTF8_CHECK_EOF if (*offset >= jsonTextLen) { return yajl_tok_eof; }
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_utf8_char(yajl_lexer lexer, const unsigned char * jsonText,
                    unsigned int jsonTextLen, unsigned int * offset,
-                   unsigned char curChar)
+                   unsigned char curChar, const int useBuf)
 {
     if (curChar <= 0x7f) {
         /* single byte */
@@ -270,15 +307,131 @@ if (*offset >= jsonTextLen) { \
    goto finish_string_lex; \
 }
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
-                unsigned int jsonTextLen, unsigned int * offset)
+                unsigned int jsonTextLen, unsigned int * offset, const int useBuf)
 {
     yajl_tok tok = yajl_tok_error;
     int hasEscapes = 0;
+    const unsigned char stopMask = lexer->validateUTF8 ? (STR_STOP | STR_HIGH) : STR_STOP;
+    const unsigned int prefixLen = useBuf ? yajl_buf_len(lexer->buf) : 0;
 
     for (;;) {
 		unsigned char curChar;
+
+        /* Once the buffered prefix is consumed we can scan the new bytes directly. */
+        if (!useBuf || lexer->bufOff == prefixLen) {
+            for (;;) {
+#ifdef YAJL_NEON
+                if (stopMask & STR_HIGH) {
+                    const int8x16_t v_low  = vdupq_n_s8(0x20);
+                    const uint8x16_t v_quot = vdupq_n_u8('"');
+                    const uint8x16_t v_bslh = vdupq_n_u8('\\');
+                    while (jsonTextLen - *offset >= 16) {
+                        uint8x16_t v = vld1q_u8(jsonText + *offset);
+                        uint8x16_t any = vorrq_u8(vorrq_u8(vcltq_s8(vreinterpretq_s8_u8(v), v_low),
+                                                           vceqq_u8(v, v_quot)),
+                                                  vceqq_u8(v, v_bslh));
+                        uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(any), 4)), 0);
+                        if (mask != 0) {
+                            *offset += (unsigned int)(__builtin_ctzll(mask) >> 2);
+                            goto lex_str_check;
+                        }
+                        *offset += 16;
+                    }
+                } else {
+                    const uint8x16_t v_low  = vdupq_n_u8(0x20);
+                    const uint8x16_t v_quot = vdupq_n_u8('"');
+                    const uint8x16_t v_bslh = vdupq_n_u8('\\');
+                    while (jsonTextLen - *offset >= 16) {
+                        uint8x16_t v = vld1q_u8(jsonText + *offset);
+                        uint8x16_t any = vorrq_u8(vorrq_u8(vcltq_u8(v, v_low), vceqq_u8(v, v_quot)),
+                                                  vceqq_u8(v, v_bslh));
+                        uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(any), 4)), 0);
+                        if (mask != 0) {
+                            *offset += (unsigned int)(__builtin_ctzll(mask) >> 2);
+                            goto lex_str_check;
+                        }
+                        *offset += 16;
+                    }
+                }
+#elif defined(YAJL_SSE2)
+                if (stopMask & STR_HIGH) {
+                    const __m128i v_low  = _mm_set1_epi8(0x20);
+                    const __m128i v_quot = _mm_set1_epi8('"');
+                    const __m128i v_bslh = _mm_set1_epi8('\\');
+                    while (jsonTextLen - *offset >= 16) {
+                        __m128i v = _mm_loadu_si128((const __m128i *)(jsonText + *offset));
+                        __m128i any = _mm_or_si128(_mm_or_si128(_mm_cmplt_epi8(v, v_low),
+                                                                _mm_cmpeq_epi8(v, v_quot)),
+                                                   _mm_cmpeq_epi8(v, v_bslh));
+                        int mask = _mm_movemask_epi8(any);
+                        if (mask != 0) {
+                            *offset += (unsigned int)__builtin_ctz((unsigned int)mask);
+                            goto lex_str_check;
+                        }
+                        *offset += 16;
+                    }
+                } else {
+                    const __m128i v_zero = _mm_setzero_si128();
+                    const __m128i v_e0   = _mm_set1_epi8((char)0xe0);
+                    const __m128i v_quot = _mm_set1_epi8('"');
+                    const __m128i v_bslh = _mm_set1_epi8('\\');
+                    while (jsonTextLen - *offset >= 16) {
+                        __m128i v = _mm_loadu_si128((const __m128i *)(jsonText + *offset));
+                        __m128i c1 = _mm_cmpeq_epi8(_mm_and_si128(v, v_e0), v_zero);
+                        __m128i any = _mm_or_si128(_mm_or_si128(c1, _mm_cmpeq_epi8(v, v_quot)),
+                                                   _mm_cmpeq_epi8(v, v_bslh));
+                        int mask = _mm_movemask_epi8(any);
+                        if (mask != 0) {
+                            *offset += (unsigned int)__builtin_ctz((unsigned int)mask);
+                            goto lex_str_check;
+                        }
+                        *offset += 16;
+                    }
+                }
+#endif
+                if (stopMask & STR_HIGH) {
+                    while (jsonTextLen - *offset >= 8) {
+                        uint64_t v = yajl_swar_load(jsonText + *offset);
+                        uint64_t m = yajl_swar_json_special(v) | (v & YAJL_SWAR_HIGHS);
+                        if (m != 0) {
+#if defined(YAJL_LITTLE_ENDIAN) && (defined(__GNUC__) || defined(__clang__))
+                            *offset += (unsigned int)(__builtin_ctzll(m) >> 3);
+#endif
+                            break;
+                        }
+                        *offset += 8;
+                    }
+                } else {
+                    while (jsonTextLen - *offset >= 8) {
+                        uint64_t m = yajl_swar_json_special(yajl_swar_load(jsonText + *offset));
+                        if (m != 0) {
+#if defined(YAJL_LITTLE_ENDIAN) && (defined(__GNUC__) || defined(__clang__))
+                            *offset += (unsigned int)(__builtin_ctzll(m) >> 3);
+#endif
+                            break;
+                        }
+                        *offset += 8;
+                    }
+                }
+#if defined(YAJL_NEON) || defined(YAJL_SSE2)
+              lex_str_check:
+#endif
+                while (*offset < jsonTextLen && !(stringScanTable[jsonText[*offset]] & stopMask)) {
+                    (*offset)++;
+                }
+                /* Leave incomplete and invalid characters for yajl_lex_utf8_char. */
+                if (*offset < jsonTextLen && (stopMask & STR_HIGH) && jsonText[*offset] >= 0x80) {
+                    const unsigned char * c = jsonText + *offset;
+                    const unsigned char *next = yajl_utf8_run(c, jsonText + jsonTextLen);
+                    if (next == c) break;
+                    *offset += (unsigned int)(next - c);
+                    continue;
+                }
+                break;
+            }
+        }
 
 		STR_CHECK_EOF;
 
@@ -327,7 +480,7 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
         /* when in validate UTF8 mode we need to do some extra work */
         else if (lexer->validateUTF8) {
             yajl_tok t = yajl_lex_utf8_char(lexer, jsonText, jsonTextLen,
-                                            offset, curChar);
+                                            offset, curChar, useBuf);
             
             if (t == yajl_tok_eof) {
                 tok = yajl_tok_eof;
@@ -351,9 +504,9 @@ yajl_lex_string(yajl_lexer lexer, const unsigned char * jsonText,
 
 #define RETURN_IF_EOF if (*offset >= jsonTextLen) return yajl_tok_eof;
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_number(yajl_lexer lexer, const unsigned char * jsonText,
-                unsigned int jsonTextLen, unsigned int * offset)
+                unsigned int jsonTextLen, unsigned int * offset, const int useBuf)
 {
     /** XXX: numbers are the only entities in json that we must lex
      *       _beyond_ in order to know that they are complete.  There
@@ -438,9 +591,9 @@ yajl_lex_number(yajl_lexer lexer, const unsigned char * jsonText,
     return tok;
 }
 
-static yajl_tok
+YAJL_LEX_INLINE yajl_tok
 yajl_lex_comment(yajl_lexer lexer, const unsigned char * jsonText,
-                 unsigned int jsonTextLen, unsigned int * offset)
+                 unsigned int jsonTextLen, unsigned int * offset, const int useBuf)
 {
     unsigned char c;
 
@@ -479,10 +632,11 @@ yajl_lex_comment(yajl_lexer lexer, const unsigned char * jsonText,
     return tok;
 }
 
-yajl_tok
-yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
-             unsigned int jsonTextLen, unsigned int * offset,
-             const unsigned char ** outBuf, unsigned int * outLen)
+YAJL_LEX_INLINE yajl_tok
+yajl_lex_lex_impl(yajl_lexer lexer, const unsigned char * jsonText,
+                  unsigned int jsonTextLen, unsigned int * offset,
+                  const unsigned char ** outBuf, unsigned int * outLen,
+                  const int useBuf)
 {
     yajl_tok tok = yajl_tok_error;
     unsigned char c;
@@ -493,6 +647,53 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
 
     for (;;) {
         assert(*offset <= jsonTextLen);
+
+        /* Skip a run of whitespace, as the switch below would one byte at a time. */
+        if (!useBuf) {
+            /* Indentation is mostly a newline and a run of spaces: take the spaces 8 at a time. */
+            while (*offset < jsonTextLen) {
+                unsigned char ws = jsonText[*offset];
+                if (ws != ' ' && ws != '\n' && ws != '\r' && ws != '\t' && ws != '\v' && ws != '\f') {
+                    break;
+                }
+                (*offset)++;
+                startOffset++;
+#ifdef YAJL_NEON
+                while (jsonTextLen - *offset >= 16) {
+                    uint8x16_t v = vld1q_u8(jsonText + *offset);
+                    uint8x16_t ne = vmvnq_u8(vceqq_u8(v, vdupq_n_u8(' ')));
+                    uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(ne), 4)), 0);
+                    if (mask != 0) {
+                        unsigned int adv = (unsigned int)(__builtin_ctzll(mask) >> 2);
+                        *offset += adv;
+                        startOffset += adv;
+                        break;
+                    }
+                    *offset += 16;
+                    startOffset += 16;
+                }
+#elif defined(YAJL_SSE2)
+                while (jsonTextLen - *offset >= 16) {
+                    __m128i v = _mm_loadu_si128((const __m128i *)(jsonText + *offset));
+                    int eq = _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' ')));
+                    if (eq != 0xFFFF) {
+                        unsigned int adv = (unsigned int)__builtin_ctz((unsigned int)(~eq & 0xFFFF));
+                        *offset += adv;
+                        startOffset += adv;
+                        break;
+                    }
+                    *offset += 16;
+                    startOffset += 16;
+                }
+#else
+                while (jsonTextLen - *offset >= 8 &&
+                       yajl_swar_load(jsonText + *offset) == YAJL_SWAR_ONES * ' ') {
+                    *offset += 8;
+                    startOffset += 8;
+                }
+#endif
+            }
+        }
 
         if (*offset >= jsonTextLen) {
             tok = yajl_tok_eof;
@@ -579,7 +780,7 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
             }
             case '"': {
                 tok = yajl_lex_string(lexer, (const unsigned char *) jsonText,
-                                      jsonTextLen, offset);
+                                      jsonTextLen, offset, useBuf);
                 goto lexed;
             }
             case '-':
@@ -588,7 +789,7 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
                 /* integer parsing wants to start from the beginning */
                 unreadChar(lexer, offset);
                 tok = yajl_lex_number(lexer, (const unsigned char *) jsonText,
-                                      jsonTextLen, offset);
+                                      jsonTextLen, offset, useBuf);
                 goto lexed;
             }
             case '/':
@@ -607,7 +808,7 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
                  *   '*' or '/') (tok_error)
                  * - eof hit. (tok_eof) */
                 tok = yajl_lex_comment(lexer, (const unsigned char *) jsonText,
-                                       jsonTextLen, offset);
+                                       jsonTextLen, offset, useBuf);
                 if (tok == yajl_tok_comment) {
                     /* "error" is silly, but that's the initial
                      * state of tok.  guilty until proven innocent. */  
@@ -673,6 +874,30 @@ yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
     }
 #endif
 
+    return tok;
+}
+
+yajl_tok
+yajl_lex_lex(yajl_lexer lexer, const unsigned char * jsonText,
+             unsigned int jsonTextLen, unsigned int * offset,
+             const unsigned char ** outBuf, unsigned int * outLen)
+{
+    /* A local offset, so the compiler can keep it in a register. */
+    unsigned int off = *offset;
+    yajl_tok tok;
+
+    if (lexer->bufInUse) {
+        /* unreadChar needs the offset to be 0 while it's reading the buffer. It is when a new chunk
+         * finishes the last one's token, but not after a callback has parsed other input that
+         * stopped partway through a token. */
+        unsigned int start = off;
+        off = 0;
+        tok = yajl_lex_lex_impl(lexer, jsonText + start, jsonTextLen - start, &off, outBuf, outLen, 1);
+        off += start;
+    } else {
+        tok = yajl_lex_lex_impl(lexer, jsonText, jsonTextLen, &off, outBuf, outLen, 0);
+    }
+    *offset = off;
     return tok;
 }
 

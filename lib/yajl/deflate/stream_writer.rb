@@ -3,9 +3,9 @@ module Yajl
     # A wrapper around the Zlib::Deflate class for easier JSON stream parsing
     class StreamWriter < ::Zlib::Deflate
 
-      # A helper method to allow use similar to IO#write
+      # A helper method to allow use similar to IO#write. The compressed data is kept until #finish returns it.
       def write(str)
-        deflate(str)
+        self << str
         str.size unless str.nil?
       end
 
@@ -13,7 +13,10 @@ module Yajl
       #
       # Look up Yajl::Encoder#encode for parameter documentation
       def self.encode(obj, io)
-        Yajl::Encoder.new.encode(obj, new(io))
+        writer = new
+        Yajl::Encoder.new.encode(obj, writer)
+        io.write(writer.finish)
+        nil
       end
     end
   end

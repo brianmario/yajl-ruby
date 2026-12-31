@@ -1,6 +1,69 @@
 # Changelog
 
-## 1.4.5 (December 18th, 2026)
+## 1.5.0 (unreleased)
+
+### Crashes fixed
+* fix segfault when `Yajl::Parser#<<` is given something other than a String (#102). It now raises `Yajl::ParseError`
+* fix segfault when `:indent` isn't a String. It now raises `TypeError`
+* fix segfault when encoding an array that an element's `to_s` or `to_json` grows (#235, @jmestwa-coder)
+* fix crash when `GC.compact` moves a `Yajl::Parser` between `parse_chunk` calls
+* fix crash, and input being read twice, when an `on_parse_complete` callback gives its own parser more input
+* fix crash or hang when `to_json` methods call the encoder without end inside a Fiber and nest deeply each time. It now raises `SystemStackError`
+* add missing GC guards in the parser and encoder, including in `#to_json` from the JSON gem compatibility API (#199, analysis by @markdascher)
+* fix one-byte read past the end of a string when escaping with `:entities` (#234, @jmestwa-coder)
+* fix read past the end of short strings when checking floats and bignums for `NaN` and `Infinity`
+* fix memory leak when reading the options given to `Yajl::Encoder.new` raises
+* fix undefined behaviour in the bundled YAJL generator from calling its internal buffer through a mismatched function pointer type, which failed under `-fsanitize=function` and CFI builds (#239, @mzfr)
+
+### Bugs fixed
+* fix `:entities` corrupting valid UTF-8: characters starting with the byte 0xE2 other than U+2028 and U+2029, such as `€` and curly quotes, produced output the parser rejects
+* fix values being lost from streams after a number: `1.0 2.0 3.0` only yielded `1.0` to a block or `on_parse_complete` (#63)
+* fix `Yajl::Projector` rejecting arrays with an escaped string after the first element, such as `["a", "b\n"]`
+* fix input over 4 GB being cut short without an error. Its length was taken modulo 4 GB
+* fix `Yajl::Projector` reading the last chunk again and again when `#read` returns `nil` and leaves it in the buffer
+* fix `Yajl.load(ARGF)` hanging forever (#224), and parsing any IO with a buffer size of 0
+* fix a `Yajl::Encoder` adding leftover output to its next result after raising, or when `to_json` uses the same encoder
+* fix `NameError` in `Yajl::Deflate::StreamReader.parse` when given an Integer on Ruby 3.2 and up, from a leftover reference to `Fixnum` (#238)
+* fix `#read` on the Gzip, Deflate and Bzip2 stream readers skipping data when called without an output buffer
+* fix `:symbolize_keys` creating Symbols that are never garbage collected
+* fix `Yajl::HttpStream` ending the request headers after `Accept-Encoding` or `Authorization`, so that later ones were sent as part of the body, and counting `Content-Length` in characters instead of bytes
+* fix the `StreamWriter.encode` helpers: Gzip and Bzip2 left the compressed data unfinished, and Deflate raised `TypeError`. They now write a complete stream and leave the IO open
+* fix `Yajl::Deflate::StreamWriter#write` throwing away compressed data
+* add missing `stringio` requires to the Gzip, Deflate and Bzip2 stream readers (#238)
+
+### Performance
+* speed up UTF-8 checks in strings and object keys with NEON and SSE2 while keeping the existing validation rules
+* speed up parsing and encoding by ~3-6x over 1.4.x on whole documents, matching or beating `json` 3.2.0 on Ruby 4.0.10:
+  * add a one-shot C parser for whole-String `Yajl::Parser.parse` / `Parser#parse` without a block, with bulk array/hash construction, a per-parser interned key cache, Eisel-Lemire float parsing, and NEON/SSE2 string and whitespace scans
+  * encode directly into a Ruby String buffer (for both String and streaming IO/callback output), with NEON/SSE2 string escaping, fast integer formatting, and pure C Dragonbox float formatting matching `Float#to_s`
+  * implement `Yajl::Parser.parse` and `Yajl::Encoder.encode` directly in C and allocate the streaming parser handle lazily, cutting fixed per-call overhead
+  * free the one-shot parser's buffers as soon as the result is built instead of leaving them for the GC, and read long fractions four digits at a time, and handle runs of string escapes without rescanning
+  * stop `Yajl::Parser.parse` keeping the previous call's result alive during the next parse, which made each GC mark both documents
+  * use fixed-size stack buffers for short records and reuse up to 128 frozen UTF-8 field names per Ractor on Rubies with Ractor-local storage
+* speed up streaming parsing (`parse_chunk`, IO, and block parses) with direct-from-input lexing, NEON/SSE2 string and whitespace scans, bulk array/hash construction, and the interned key cache
+  * use the one-shot parser for complete objects and arrays in a read buffer, leaving split records and callback delivery to the incremental parser
+
+### Behaviour changes
+* `Yajl::Parser.parse` and `Yajl::Encoder.encode` now report `-1` instead of `-2` for `Method#arity`, and `Method#parameters` no longer names their arguments, because they are implemented in C. Both still require at least one argument
+* deprecation warnings now go to stderr rather than stdout
+* `yajl/json_gem` now prints a deprecation warning, and is going to be removed in 2.0
+
+### Compatibility and packaging
+* build with compilers that don't accept GCC's flags, such as MSVC (#236, @hsbt)
+* the gem no longer includes specs, benchmarks or examples, taking it from 558 KB to about 100 KB (#103, #160)
+* include YAJL's BSD license in `LICENSE` and the gemspec
+* fix building with GCC 15 or newer on Rubies whose headers can't be used in C23, such as 2.6 and 3.1
+* building the gem no longer needs git, and the gemspec can be loaded from any directory (#223)
+* remove code for Rubies older than the required 2.6, and for Rubinius
+* test Ruby 2.6 through 4.1 in CI, including Ruby 4.0 and 4.1 on macOS
+* replace the README's outdated 2010 benchmark tables with current Ruby 4.0 / `json` 3.2 comparisons (#112)
+
+## 1.4.6 (December 29th, 2026)
+* security fixes for two memory bugs. Input alone can't cause either of them:
+  * fix `Yajl::Parser` and `Yajl::Projector` parsing uninitialized memory when an IO's `#read` leaves the buffer it's given untouched, such as when it returns a String of its own. On Ruby 3.4 and older, results and error messages could contain data from freed objects. A String that `#read` returns is now what gets parsed
+  * fix `Yajl::Parser` reading freed memory when an `on_parse_complete` callback or block changes the String being parsed. It now goes on with the String as it was. `Yajl::Projector` had the same problem when a schema's Ruby code changed the read buffer
+
+## 1.4.5 (December 21st, 2026)
 * security fix for `Yajl::Projector`, [GHSA-mx84-5v77-c55g](https://github.com/brianmario/yajl-ruby/security/advisories/GHSA-mx84-5v77-c55g):
   * fix `Yajl::Projector` aborting the Ruby process on malformed JSON, such as invalid UTF-8 or a misplaced closing bracket. It now raises `Yajl::ParseError`
   * fix `Yajl::Projector` hanging or aborting on some inputs with comments or a stray `/`. It now raises `Yajl::ParseError`
@@ -10,10 +73,52 @@
 * use Ruby's typed data APIs, so the extension builds on Ruby 4.1 (#232, @nobu)
 * test on maintained Ruby versions in CI
 
+## 1.4.3 (May 25th, 2022)
+* prevent an integer overflow causing an infinite loop when resizing buffers
+* undefine the allocator for `Yajl::Parser` and `Yajl::Encoder`
+
+## 1.4.2 (April 4th, 2022)
+* check for allocation failures throughout the bundled YAJL
+* catch buffer errors and raise them in Ruby
+* fix compiler warnings
+
+## 1.4.1 (July 27th, 2018)
+* add the `:entities` option to `Yajl::Encoder`
+
+## 1.4.0 (April 27th, 2018)
+* add `Yajl::Projector`, for extracting part of a document
+* use Ruby's allocators internally
+* fix memory leaks and segfaults in the projection parser
+* freeze string keys
+* fix clang warnings
+
+## 1.3.1 (November 6th, 2017)
+* fix a buffer overrun when handling surrogate pairs (#176)
+* suppress several Ruby warnings
+
+## 1.3.0 (November 1st, 2016)
+* support Integer unification on Ruby 2.4
+
+## 1.2.3 (November 28th, 2017)
+* fix a buffer overrun when handling surrogate pairs (#176). Backport from 1.3.1
+
+## 1.2.2 (April 5th, 2017)
+* support Integer unification on Ruby 2.4. Backport from 1.3.0
+
+## 1.2.1 (June 5th, 2014)
+* fix memory issues when parsing large numbers
+* build UTF-8 symbols directly
+* add the license to the gemspec
+
+## 1.2.0 (December 17th, 2013)
+* fix a segfault when encoding deeply nested arrays or hashes, and raise `YAJL_MAX_DEPTH` from 128 to 256
+* fix `Yajl::Encoder.encode` being unable to write to some IO objects
+* add `:symbolize_names` as an alias for `:symbolize_keys`
+* use Ruby's `xmalloc` and `xfree`
+
 ## 1.1.0 (November 9th, 2011)
 * fix compilation due to a "bug" in gcc-llvm on 10.7.2
 * fix gemspec so ruby 1.8.6 or later is required
-*
 
 ## 1.0.0 (September 13th, 2011)
 * add deprecation notice for Yajl's Bzip2 support

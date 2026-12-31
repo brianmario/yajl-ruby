@@ -143,6 +143,18 @@ yajl_render_error_string(yajl_handle hand, const unsigned char * jsonText,
         return yajl_status_alloc_failed;                          \
     }
 
+/* Ends a map or array. The bottom state, which is the one between documents, always stays. A
+ * callback can parse more input with this handle, and that may have ended this container already. */
+static void
+yajl_end_container(yajl_handle hand)
+{
+    if (hand->stateStack.used > 1) {
+        yajl_bs_pop(hand->stateStack);
+    } else {
+        yajl_bs_set(hand->stateStack, yajl_state_start);
+    }
+}
+
 yajl_status
 yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
               unsigned int jsonTextLen)
@@ -176,6 +188,22 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
 
             tok = yajl_lex_lex(hand->lexer, jsonText, jsonTextLen,
                                offset, &buf, &bufLen);
+
+            /* A one-byte opener cannot straddle reads. Let the lexer resolve
+             * partial tokens and comments before attempting a whole record. */
+            if ((tok == yajl_tok_left_bracket || tok == yajl_tok_left_brace) &&
+                yajl_bs_current(hand->stateStack) == yajl_state_start &&
+                hand->tryContainer && *offset > 0) {
+                unsigned int start = *offset - 1;
+                unsigned int n = hand->tryContainer(hand->ctx, jsonText + start, jsonTextLen - start);
+                if (n) {
+                    *offset = start + n;
+                    /* The lexer calls '{' a left bracket and '[' a left brace. */
+                    stateToPush = tok == yajl_tok_left_bracket
+                        ? yajl_state_map_got_val : yajl_state_array_got_val;
+                    goto got_value;
+                }
+            }
 
             switch (tok) {
                 case yajl_tok_eof:
@@ -300,7 +328,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                         {
                             _CC_CHK(hand->callbacks->yajl_end_array(hand->ctx));
                         }
-                        yajl_bs_pop(hand->stateStack);
+                        yajl_end_container(hand);
                         goto around_again;                        
                     }
                     /* intentional fall-through */
@@ -317,6 +345,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                     hand->parseError = "invalid token, internal error";
                     goto around_again;
             }
+          got_value:
             /* got a value.  transition depends on the state we're in. */
             {
                 yajl_state s = yajl_bs_current(hand->stateStack);
@@ -374,7 +403,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                         if (hand->callbacks && hand->callbacks->yajl_end_map) {
                             _CC_CHK(hand->callbacks->yajl_end_map(hand->ctx));
                         }
-                        yajl_bs_pop(hand->stateStack);
+                        yajl_end_container(hand);
                         goto around_again;                        
                     }
                 default:
@@ -411,7 +440,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                     if (hand->callbacks && hand->callbacks->yajl_end_map) {
                         _CC_CHK(hand->callbacks->yajl_end_map(hand->ctx));
                     }
-                    yajl_bs_pop(hand->stateStack);
+                    yajl_end_container(hand);
                     goto around_again;                        
                 case yajl_tok_comma:
                     yajl_bs_set(hand->stateStack, yajl_state_map_need_key);
@@ -439,7 +468,7 @@ yajl_do_parse(yajl_handle hand, const unsigned char * jsonText,
                     if (hand->callbacks && hand->callbacks->yajl_end_array) {
                         _CC_CHK(hand->callbacks->yajl_end_array(hand->ctx));
                     }
-                    yajl_bs_pop(hand->stateStack);
+                    yajl_end_container(hand);
                     goto around_again;                        
                 case yajl_tok_comma:
                     yajl_bs_set(hand->stateStack, yajl_state_array_need_val);

@@ -96,6 +96,53 @@ describe "Yajl JSON encoder" do
      end
    end
 
+  it "passes an options hash to an encoder subclass even when options are omitted" do
+    encoder = Class.new(Yajl::Encoder) do
+      def self.new(options)
+        options[:terminator] = "\n"
+        super
+      end
+    end
+
+    expect(encoder.encode([1])).to eq("[1]\n")
+  end
+
+  it "accepts an IO and options supplied through to_ary" do
+    output = StringIO.new
+    args = Object.new
+    args.define_singleton_method(:to_ary) { [[output], {terminator: "\n"}] }
+
+    expect(Yajl::Encoder.encode([1], args)).to be_nil
+    expect(output.string).to eq("[1]\n")
+  end
+
+  it "uses the last options in nested argument arrays without modifying the caller's array" do
+    args = Object.new
+    args.define_singleton_method(:to_ary) { [{terminator: "!"}] }
+    options = [{terminator: "?"}, [args]].freeze
+
+    expect(Yajl.dump([1], options)).to eq("[1]!")
+  end
+
+  it "raises TypeError when to_ary returns a non-array" do
+    args = Object.new
+    args.define_singleton_method(:to_ary) { "invalid" }
+
+    expect { Yajl::Encoder.encode([1], args) }.to raise_error(TypeError)
+  end
+
+  it "keeps a comma or colon with its following value at the streaming buffer limit" do
+    # The opening bracket or brace and the quoted string take 8,191 bytes.
+    # Flushing after the separator would split two non-ASCII strings into
+    # incompatible binary and UTF-8 chunks.
+    text = "é" + "a" * 8186
+    [[text, "東京"], {text => "東京"}].each do |object|
+      chunks = []
+      Yajl::Encoder.encode(object) { |chunk| chunks << chunk }
+      expect(chunks.join).to eq(Yajl::Encoder.encode(object))
+    end
+  end
+
   it "should encode with :pretty turned on and a single space indent, to an IO" do
     output = "{\n \"foo\": 1234\n}"
     obj = {:foo => 1234}
@@ -260,7 +307,16 @@ describe "Yajl JSON encoder" do
     expect(Yajl::Encoder.encode(hash)).to eql("{\"浅草\":\"<- those are unicode\"}")
   end
 
-  if RUBY_VERSION =~ /^1.9/
+  context "with Encoding.default_internal" do
+    around do |example|
+      original = Encoding.default_internal
+      begin
+        silence_warnings { example.run }
+      ensure
+        silence_warnings { Encoding.default_internal = original }
+      end
+    end
+
     it "should return a string encoded in utf-8 if Encoding.default_internal is nil" do
       Encoding.default_internal = nil
       hash = {"浅草" => "<- those are unicode"}
@@ -337,5 +393,61 @@ describe "Yajl JSON encoder" do
     expect {
       Yajl::Encoder.encode(root)
     }.to raise_error(Yajl::EncodeError)
+  end
+
+  it "should survive an element growing the array being encoded" do
+    array = Array.new(10) { "s" * 50 }
+    grower = Object.new
+    grower.define_singleton_method(:to_s) do
+      array.concat(Array.new(100_000) { "y" }) if array.size < 1000
+      GC.start
+      "x"
+    end
+    array[0] = grower
+
+    parsed = Yajl::Parser.parse(Yajl::Encoder.encode(array))
+    expect(parsed.size).to eq(100_010)
+    expect(parsed.first).to eq("x")
+    expect(parsed.last).to eq("y")
+  end
+
+  it "should escape a line separator at the very end of a string with :entities" do
+    expect(Yajl::Encoder.encode("a ", :entities => true)).to eql("\"a\\u2028\"")
+    expect(Yajl::Encoder.encode("a ", :entities => true)).to eql("\"a\\u2029\"")
+  end
+
+  it "should not corrupt other characters that start with the same byte as a line separator" do
+    ["€", "price: 5€", "“quoted”", "→", "‧", "‪"].each do |string|
+      encoded = Yajl::Encoder.encode(string, :entities => true)
+      expect(encoded).to eql("\"#{string}\"")
+      expect(Yajl::Parser.parse(encoded)).to eql(string)
+    end
+  end
+
+  it "should raise rather than crash on an indent that isn't a string" do
+    expect {
+      Yajl::Encoder.new(:pretty => true, :indent => 1)
+    }.to raise_error(TypeError)
+  end
+
+  it "should raise SystemStackError when #to_json never ends and nests deeply each time, inside a Fiber" do
+    node = Struct.new(:first, :options) do
+      def to_json(*)
+        Yajl::Encoder.encode(first + [60.times.inject(self) { |inner, _| {"key" => [inner]} }], options)
+      end
+    end
+    # Arrays take less of the C stack than hashes, so having been this deep doesn't mean there's room for them
+    arrays = 200.times.inject(1) { |inner, _| [inner] }
+
+    [[], [arrays]].product([{}, {:pretty => true}]).each do |first, options|
+      expect { Fiber.new { Yajl::Encoder.encode(node.new(first, options)) }.resume }.to raise_error(SystemStackError)
+    end
+  end
+
+  it "should not read past the end of a short number when checking for Infinity" do
+    expect(Yajl::Encoder.encode(1.5)).to eql("1.5")
+    expect(Yajl::Encoder.encode(2 ** 64)).to eql("18446744073709551616")
+    expect { Yajl::Encoder.encode(0.0 / 0) }.to raise_error(Yajl::EncodeError)
+    expect { Yajl::Encoder.encode(-1.0 / 0) }.to raise_error(Yajl::EncodeError)
   end
 end

@@ -2,24 +2,25 @@
 
 This gem is a C binding to the excellent YAJL JSON parsing and generation library.
 
-You can read more info at the project's website http://lloyd.github.com/yajl or check out its code at http://github.com/lloyd/yajl.
+You can read more info at the project's website https://lloyd.github.io/yajl/ or check out its code at http://github.com/lloyd/yajl.
 
 ## Features
 
-* JSON parsing and encoding directly to and from an IO stream (file, socket, etc) or String. Compressed stream parsing and encoding supported for Bzip2, Gzip and Deflate.
+* JSON parsing and encoding directly to and from an IO stream (file, socket, etc) or String.
 * Parse and encode *multiple* JSON objects to and from streams or strings continuously.
-* JSON gem compatibility API - allows yajl-ruby to be used as a drop-in replacement for the JSON gem
-* Basic HTTP client (only GET requests supported for now) which parses JSON directly off the response body *as it's being received*
-* ~3.5x faster than JSON.generate
-* ~1.9x faster than JSON.parse
-* ~4.5x faster than YAML.load
-* ~377.5x faster than YAML.dump
-* ~1.5x faster than Marshal.load
-* ~2x faster than Marshal.dump
+* Extract part of a document without building the rest of it, with `Yajl::Projector`.
+
+### Deprecated
+
+These still work, but print a warning when required, and are going to be removed in 2.0:
+
+* Compressed stream parsing and encoding for Bzip2, Gzip and Deflate
+* `Yajl::HttpStream`, a basic HTTP client which parses JSON directly off the response body *as it's being received*. It doesn't support HTTPS unless you give it your own socket.
+* The JSON gem compatibility API, `yajl/json_gem`. New code should use the json gem directly.
 
 ## How to install
 
-Go ahead and install it as usual:
+yajl-ruby requires Ruby 2.6 or newer. Go ahead and install it as usual:
 
 ```
 gem install yajl-ruby
@@ -130,10 +131,8 @@ Since yajl-ruby parses JSON as a stream, supporting APIs like Twitter's Streamin
 You can simply supply a block to `Yajl::HttpStream.get`, which is used as the callback for when a JSON object has been
 unserialized off the stream. For the case of this Twitter Streaming API call, the callback gets fired a few times a second (depending on your connection speed).
 The code below is all that's needed to make the request and stream unserialized Ruby hashes off the response, continuously.
-You'll note that I've enabled the :symbolize_keys parser option as well. Doing so is much more efficient for parsing JSON streams with
-lots of repetitive keys - for things like result sets or multiple API requests - than the same parse with string keys.
-This is because Ruby will reuse (and never GC) its symbol table. Be that as it may, if you want to parse JSON strings with random key names
-it's much better to leave string keys enabled (the default), so they can get GC'd later.
+You'll note that I've enabled the :symbolize_keys parser option as well, which gives you hashes with symbol keys. Both kinds of keys
+get reused when they repeat, and garbage collected once nothing uses them.
 
 ``` ruby
 require 'uri'
@@ -243,6 +242,8 @@ Meaning the following should be perfectly safe:
 
 ## JSON gem Compatibility API
 
+This API is deprecated and going to be removed in 2.0. New code should use the json gem directly.
+
 The JSON gem compatibility API isn't enabled by default. You have to explicitly require it like so:
 
 ``` ruby
@@ -272,78 +273,21 @@ Some ideas:
 * Rack middleware (ideally the JSON body could be handed to the parser while it's still being received, this is apparently possible with Unicorn)
 * JSON API clients (http://github.com/brianmario/freckle-api)
 
-## Benchmarks
+## Performance
 
-After I finished implementation - this library performs close to the same as the current JSON.parse (C gem) does on small/medium files.
+Measured on Ruby 4.0.10 against `json` 3.2.0 across standard JSON corpora (`twitter`, `citm_catalog`, `canada`, `activitypub`, `ohai`, and large numeric/string arrays), yajl-ruby matches or beats `json` on whole documents held in memory — roughly 1.0–1.4x faster at parsing and 1.15–3.8x faster at encoding on macOS (clang) and Linux (GCC), with NEON/SSE2 fast paths on arm64 and x86-64.
 
-But on larger files, and higher amounts of iteration, this library was around 2x faster than JSON.parse.
+For short records, `Yajl::Parser.parse` can reuse up to 128 frozen UTF-8 field names of up to 48 bytes each across calls on the same Ractor. This cache requires Ruby's Ractor-local storage API. It holds no field values, symbolized keys or transcoded keys.
 
-The main benefit of this library is in its memory usage.
-Since it's able to parse the stream in chunks, its memory requirements are very, very low.
+When parsing a stream with a callback, yajl-ruby can parse a complete object or array directly from the current read buffer. Records can still span reads, and a stream can contain multiple documents without line breaks. You can also encode directly to an IO or callback and extract part of a document with `Yajl::Projector` without building the rest of it.
 
-Here's what parsing a 2.43MB JSON file off the filesystem 20 times looks like:
-
-### Memory Usage
-
-#### Average
-
-* Yajl::Parser#parse: 32MB
-* JSON.parse: 54MB
-* ActiveSupport::JSON.decode: 63MB
-
-#### Peak
-
-* Yajl::Parser#parse: 32MB
-* JSON.parse: 57MB
-* ActiveSupport::JSON.decode: 67MB
-
-### Parse Time
-
-* Yajl::Parser#parse: 4.54s
-* JSON.parse: 5.47s
-* ActiveSupport::JSON.decode: 64.42s
-
-### Encode Time
-
-* Yajl::Encoder#encode: 3.59s
-* JSON#to_json: 6.2s
-* ActiveSupport::JSON.encode: 45.58s
-
-### Compared to YAML
-
-NOTE: I converted the 2.4MB JSON file to YAML for this test.
-
-#### Parse Time (from their respective formats)
-
-* Yajl::Parser#parse: 4.33s
-* JSON.parse: 5.37s
-* YAML.load: 19.47s
-
-#### Encode Time (to their respective formats)
-
-* Yajl::Encoder#encode: 3.47s
-* JSON#to_json: 6.6s
-* YAML.dump(obj, io): 1309.93s
-
-### Compared to Marshal.load/Marshal.dump
-
-NOTE: I converted the 2.4MB JSON file to a Hash and a dump file from Marshal.dump for this test.
-
-#### Parse Time (from their respective formats)
-
-* Yajl::Parser#parse: 4.54s
-* JSON.parse: 7.40s
-* Marshal.load: 7s
-
-#### Encode Time (to their respective formats)
-
-* Yajl::Encoder#encode: 2.39s
-* JSON#to_json: 8.37s
-* Marshal.dump: 4.66s
+Performance varies by document shape, Ruby version, and compiler. The scripts in the `benchmark` directory let you compare them on your own data.
 
 ## Third Party Sources Bundled
 
-This project includes code from the BSD licensed yajl project, copyright 2007-2009 Lloyd Hilaiel
+This project includes code from the BSD licensed yajl project, copyright 2010 Lloyd Hilaiel. Its notice is in [LICENSE](LICENSE).
+
+Floats are written with Junekey Jeon's [Dragonbox](https://github.com/jk-jeon/dragonbox) algorithm, and read with the Eisel-Lemire algorithm by Michael Eisel and Daniel Lemire.
 
 ## Special Thanks & Contributors
 

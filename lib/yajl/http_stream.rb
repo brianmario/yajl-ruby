@@ -1,4 +1,4 @@
-puts "DEPRECATION WARNING: Yajl::HttpStream is going to be removed in 2.0"
+warn "DEPRECATION WARNING: Yajl::HttpStream is going to be removed in 2.0"
 
 require 'socket'
 require 'yajl'
@@ -104,11 +104,11 @@ module Yajl
           if body.is_a?(Hash)
             body = body.keys.collect {|param| "#{CGI.escape(param.to_s)}=#{CGI.escape(body[param].to_s)}"}.join('&')
           end
-          default_headers["Content-Length"] = body.length
+          default_headers["Content-Length"] = body.bytesize
         end
 
         unless uri.userinfo.nil?
-          default_headers["Authorization"] = "Basic #{[uri.userinfo].pack('m').strip!}\r\n"
+          default_headers["Authorization"] = "Basic #{[uri.userinfo].pack('m0')}"
         end
 
         encodings = []
@@ -116,7 +116,7 @@ module Yajl
         encodings << "gzip" if defined?(Yajl::Gzip)
         encodings << "deflate" if defined?(Yajl::Deflate)
         if encodings.any?
-          default_headers["Accept-Encoding"] = "#{encodings.join(',')}\r\n"
+          default_headers["Accept-Encoding"] = encodings.join(',')
         end
 
         headers = default_headers.merge(opts[:headers] || {})

@@ -39,13 +39,6 @@
 
 #define YAJL_BUF_INIT_SIZE 2048
 
-struct yajl_buf_t {
-    yajl_buf_state state;
-    unsigned int len;
-    unsigned int used;
-    unsigned char * data;
-    yajl_alloc_funcs * alloc;
-};
 
 static void *noop_realloc(void *ctx, void *ptr, unsigned int sz) {
     fprintf(stderr, "Attempt to allocate on invalid yajl_buf_t\n");
@@ -166,6 +159,11 @@ void yajl_buf_append(yajl_buf buf, const void * data, unsigned int len)
         buf->used += len;
         buf->data[buf->used] = 0;
     }
+}
+
+void yajl_buf_print(void * ctx, const char * data, unsigned int len)
+{
+    yajl_buf_append((yajl_buf) ctx, data, len);
 }
 
 void yajl_buf_clear(yajl_buf buf)

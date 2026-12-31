@@ -18,22 +18,44 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        # 2.6 is the required_ruby_version floor in the gemspec; 3.3 and up are
-        # the versions Ruby core still maintains. Keep these quoted: YAML reads
-        # a bare 4.0 as the number 4, which selects the newest 4.x instead.
-        ruby: ['2.6', '3.3', '3.4', '4.0', head]
+        # Everything the gemspec's required_ruby_version allows. Keep these
+        # quoted: YAML reads a bare 4.0 as the number 4, which selects the
+        # newest 4.x instead.
+        ruby: ['2.6', '2.7', '3.0', '3.1', '3.2', '3.3', '3.4', '4.0', '4.1', head]
         include:
           - os: macos-latest
             ruby: '4.0'
+          - os: macos-latest
+            ruby: '4.1'
     steps:
       - uses: actions/checkout@v7
       - name: Set up Ruby ${{ matrix.ruby }}
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby }}
-          bundler-cache: true
+          bundler-cache: ${{ matrix.ruby != '4.1' }}
+      - name: Ensure Ruby 4.1 is stable
+        if: matrix.ruby == '4.1'
+        run: |
+          # Temporary until setup-ruby ships 4.1.0 on both runners.
+          if ruby -e 'exit(RUBY_PATCHLEVEL < 0)'; then
+            bash script/build-ruby-4.1
+            export PATH="$RUNNER_TEMP/ruby-4.1/bin:$PATH"
+            echo "$RUNNER_TEMP/ruby-4.1/bin" >> "$GITHUB_PATH"
+          fi
+          ruby -e 'puts RUBY_DESCRIPTION; abort "Expected stable Ruby 4.1" unless RUBY_VERSION.start_with?("4.1.") && RUBY_PATCHLEVEL >= 0'
+          bundle install --jobs 4
       - name: Run tests
         run: bundle exec rake spec
+      - name: Smoke test offline benchmarks
+        if: matrix.ruby == '4.1'
+        run: |
+          bundle exec ruby benchmark/parse.rb benchmark/subjects/item.json 2
+          bundle exec ruby benchmark/encode.rb benchmark/subjects/item.json 2
+          bundle exec ruby benchmark/utf8.rb 2
+          for script in parse_stream parse_json_and_marshal encode_json_and_marshal parse_json_and_yaml encode_json_and_yaml; do
+            bundle exec ruby "benchmark/$script.rb" 2
+          done
       - name: Build and install gem
         run: |
           gem build yajl-ruby.gemspec
